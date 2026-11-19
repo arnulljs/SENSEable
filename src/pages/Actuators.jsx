@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { macSuffixOf } from '../api';
 import { buildActuatorCommand, clampDuty, dutyPct } from '../mockData';
 import EditableName from '../components/EditableName';
+import ActuationHistory from '../components/ActuationHistory';
 
 // Stable identity for the empty case.
 const EMPTY = [];
@@ -284,7 +285,8 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
   );
 }
 
-export default function Actuators({ devices: devicesProp, onCommandActuator, canEdit = false, onRenameActuator }) {
+export default function Actuators({ devices: devicesProp, onCommandActuator, canEdit = false, onRenameActuator, orgName }) {
+  const [tab, setTab] = useState('control');
   const hasHandler = typeof onCommandActuator === 'function';
 
   // In the real app, render purely from App's tenant-scoped `devices` prop and
@@ -324,8 +326,21 @@ export default function Actuators({ devices: devicesProp, onCommandActuator, can
     <div>
       <div className="page-header">
         <h1 className="page-title">Actuator Control</h1>
+        <div className="tabs">
+          <button className={`tab-btn${tab === 'control' ? ' active' : ''}`} onClick={() => setTab('control')}>
+            Control
+          </button>
+          <button className={`tab-btn${tab === 'history' ? ' active' : ''}`} onClick={() => setTab('history')}>
+            History
+          </button>
+        </div>
       </div>
 
+      {tab === 'history' ? (
+        <div className="page-body">
+          <ActuationHistory devices={devices} orgName={orgName} />
+        </div>
+      ) : (
       <div className="page-body">
         <p style={{ fontSize: 13, color: 'var(--text-2)', margin: '0 0 20px', maxWidth: 680 }}>
           Manual control for actuator-enabled nodes. Each output runs as a plain
@@ -386,6 +401,7 @@ export default function Actuators({ devices: devicesProp, onCommandActuator, can
           </p>
         )}
       </div>
+      )}
     </div>
   );
 }

@@ -20,7 +20,7 @@ import {
   clampDuty,
 } from './mockData';
 import {
-  fetchDevices, actuate, setTenant,
+  fetchDevices, actuate, setTenant, setActor,
   renameDevice as apiRenameDevice,
   updatePortConfig as apiUpdatePortConfig,
   renameModule as apiRenameModule,
@@ -174,6 +174,11 @@ function AuthGate() {
 
 export default function App() {
   const { currentUser, currentOrg, isDesigner, passwordSetup } = useAuth();
+
+  // "Issued by" for the actuation history on the edge (the cloud reads it from
+  // the verified session instead). Set during render, before any child effect
+  // can send a command, and cleared on sign-out.
+  setActor(currentUser ? { name: currentUser.fullName, role: currentUser.roleId } : null);
 
   // Top-level navigation
   const [currentPage, setCurrentPage] = useState('home'); // 'home' | 'notifications' | 'calibration' | 'control' | 'team'
@@ -714,7 +719,7 @@ export default function App() {
       case 'calibration':
         return <Calibration devices={orgDevices} onAssignFormula={assignPortFormulaEntry} />;
       case 'control':
-        return <Actuators devices={orgDevices} onCommandActuator={commandActuator} canEdit={isDesigner && !isReadOnlyTier} onRenameActuator={renameActuatorName} />;
+        return <Actuators devices={orgDevices} onCommandActuator={commandActuator} canEdit={isDesigner && !isReadOnlyTier} onRenameActuator={renameActuatorName} orgName={currentOrg?.name ?? tenantSlug} />;
       case 'team':
         return <Team />;
       default:

@@ -28,7 +28,7 @@
 //    local failover. The response is the same {cid, published} shape the edge
 //    returns; published:false means "accepted, delivery pending".
 
-import { withTenantScope, callerTenant } from './_db.js';
+import { withTenantScope, callerMember } from './_db.js';
 import { buildCommand, parsePortNumber, cmdTopic } from './_commands.js';
 import { publishOnce } from './_mqtt.js';
 import { staleWindowMs } from './_read.js';
@@ -388,7 +388,7 @@ export const removePort = async (client, { deviceId, moduleId, portId }) => {
  * `params` must already be the branch fields only (see pickParams); tid and nid
  * come from the database here and can never be supplied by the caller.
  */
-export async function queueCommand(client, { deviceId, action, params = {} }) {
+export async function queueCommand(client, { deviceId, action, params = {}, issuer = {} }) {
   // RLS-scoped: only this tenant's devices are visible, so a verified caller
   // can only ever queue against its own hardware.
   const { rows } = await client.query(
@@ -405,10 +405,16 @@ export async function queueCommand(client, { deviceId, action, params = {} }) {
   }
 
   await client.query(
-    `INSERT INTO commands (tenant_id, device_id, cid, action, mode, port, payload, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')`,
+    `INSERT INTO commands (tenant_id, device_id, cid, action, mode, port, payload, status,
+                           issued_by_name, issued_by_role, issued_via)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10)`,
     [rows[0].tenant_id, rows[0].device_id, envelope.cid, action,
-     envelope.mode ?? null, envelope.port ?? null, JSON.stringify(envelope)]);
+     envelope.mode ?? null, envelope.port ?? null, JSON.stringify(envelope),
+     // Who sent it (actuation history, API migration 029). From the verified
+     // session, never from the request body.
+     issuer.name ? String(issuer.name).slice(0, 120) : null,
+     issuer.role ? String(issuer.role).slice(0, 40) : null,
+     issuer.via ?? 'cloud']);
 
   // Cloud-first delivery: put it on the cloud broker NOW, from here. The row is
   // the record and the fallback; publishing is the delivery. Only a broker
@@ -455,7 +461,7 @@ const COMMAND_FIELDS = ['port', 'mode', 'state', 'duty', 'dur', 'busId', 'chip',
 const pickParams = (body) =>
   Object.fromEntries(COMMAND_FIELDS.filter((k) => body[k] != null).map((k) => [k, body[k]]));
 
-export const postCommand = async (client, { body }) => {
+export const postCommand = async (client, { body, caller }) => {
   const { deviceId, action, actuatorId } = body ?? {};
   if (!deviceId || !action) throw bad(400, 'deviceId and action required');
   const params = pickParams(body ?? {});
@@ -477,7 +483,10 @@ export const postCommand = async (client, { body }) => {
     params.port = rows[0].port;
   }
 
-  const result = await queueCommand(client, { deviceId, action, params });
+  const result = await queueCommand(client, {
+    deviceId, action, params,
+    issuer: { name: caller?.name, role: caller?.role, via: 'cloud' },
+  });
 
   // Optimistic state, mirroring the edge's applyActuatorCommand(): the output
   // reads 'pending' from the moment the command is accepted. Besides matching
@@ -545,10 +554,11 @@ export function writeHandler(fn, { methods = ['POST'], designerOnly = false } = 
       // The tenant comes from the VERIFIED session, never from the header alone:
       // this endpoint actuates physical hardware, and a bare x-tenant-id let any
       // caller act as any organisation.
-      const slug = await callerTenant(req, { designerOnly });
+      const caller = await callerMember(req, { designerOnly });
+      const slug = caller.slug;
       const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body ?? {});
       const data = await withTenantScope(slug, (client) =>
-        fn(client, { ...req.query, tenantSlug: slug, body, req }));
+        fn(client, { ...req.query, tenantSlug: slug, body, req, caller }));
       res.setHeader('Cache-Control', 'no-store');
       return res.status(req.method === 'POST' ? 201 : 200).json(data);
     } catch (err) {

@@ -101,6 +101,16 @@ export function setTenant(slug) {
   currentTenant = slug || null;
 }
 
+// Who is signed in, for the actuation history's "issued by" on the EDGE. The
+// cloud tier ignores these headers and takes the name from the verified
+// Supabase session; the edge has no per-user auth, so it records what the
+// dashboard reports here (marked "on-site"). URI-encoded: fetch() refuses
+// non-ASCII header values, and names are not ASCII-only.
+let currentActor = null;
+export function setActor(actor) {
+  currentActor = actor?.name ? { name: String(actor.name), role: actor.role ? String(actor.role) : '' } : null;
+}
+
 /**
  * True when this build is pointed at a tier that cannot accept writes.
  *
@@ -131,6 +141,10 @@ function headers(extra) {
   // tenant declared" (400) from "unknown tenant" (404), and an empty string
   // would muddy that into a confusing 404.
   if (currentTenant) h['x-tenant-id'] = currentTenant;
+  if (currentActor && !isCloudTier) {
+    h['x-user-name'] = encodeURIComponent(currentActor.name);
+    if (currentActor.role) h['x-user-role'] = encodeURIComponent(currentActor.role);
+  }
   return h;
 }
 
@@ -220,6 +234,11 @@ async function request(method, path, body) {
 
 const get = (path) => request('GET', path);
 const send = (method, path, body) => request(method, path, body);
+
+// On-site sign-in: served only by the edge server (SENSEable-API routes.js),
+// for outages when Supabase Auth is unreachable. Never asked of the cloud tier.
+export const fetchLocalLogin = () => get('/local-login');
+export const localSignIn = (org, password) => send('POST', '/local-login', { org, password });
 
 // ── Reads ───────────────────────────────────────────────────────────────────
 
@@ -314,5 +333,18 @@ export const actuate = (deviceId, { actuatorId, port, mode, state, duty, dur = 0
 export const setTlmInterval = (deviceId, ms) => sendCommand(deviceId, 'set_interval', { ms });
 
 // One port's stored readings since an ISO time (oldest first), for export.
+// Actuation history: one row per actuate command (who, when, strength, result,
+// on-time). Every filter is optional; newest first.
+export const fetchActuations = ({ deviceId, port, since, until, limit } = {}) => {
+  const q = new URLSearchParams();
+  if (deviceId) q.set('device', deviceId);
+  if (port) q.set('port', port);
+  if (since) q.set('since', since);
+  if (until) q.set('until', until);
+  if (limit) q.set('limit', String(limit));
+  const qs = q.toString();
+  return get(`/actuations${qs ? `?${qs}` : ''}`);
+};
+
 export const fetchReadings = ({ deviceId, moduleId, portId, since }) =>
   get(`/readings?${new URLSearchParams({ device: deviceId, module: moduleId, port: portId, since })}`);

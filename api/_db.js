@@ -113,7 +113,7 @@ async function memberForToken(token) {
   // ponytail: whole-map clear at a size cap, not LRU. Warm instances are
   // short-lived and the cap is only there to stop unbounded growth.
   if (callerCache.size > 1000) callerCache.clear();
-  const member = { slug: m.slug, role: m.role_id, at: Date.now() };
+  const member = { slug: m.slug, role: m.role_id, name: m.full_name ?? null, at: Date.now() };
   callerCache.set(token, member);
   return member;
 }
@@ -127,9 +127,15 @@ export async function tenantForToken(token) {
  * designerOnly: refuse (403) any member whose role is not 'designer'. The UI
  * hides these actions from Operators, but that alone stops no one with a token.
  */
-export async function callerTenant(req, { designerOnly = false } = {}) {
+export async function callerTenant(req, opts = {}) {
+  return (await callerMember(req, opts)).slug;
+}
+
+/** As callerTenant, but the whole verified member: { slug, role, name }. */
+export async function callerMember(req, { designerOnly = false } = {}) {
   const auth = req.headers?.authorization || '';
-  const { slug, role } = await memberForToken(auth.startsWith('Bearer ') ? auth.slice(7) : null);
+  const member = await memberForToken(auth.startsWith('Bearer ') ? auth.slice(7) : null);
+  const { slug, role } = member;
   const claimed = tenantOf(req);
   if (claimed && claimed !== slug) {
     throw httpErr(403, `not a member of organization '${claimed}'`);
@@ -137,7 +143,7 @@ export async function callerTenant(req, { designerOnly = false } = {}) {
   if (designerOnly && role !== 'designer') {
     throw httpErr(403, 'only a Designer can change this');
   }
-  return slug;
+  return member;
 }
 
 /**

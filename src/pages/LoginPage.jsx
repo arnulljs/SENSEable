@@ -16,7 +16,9 @@ const DEMO_ACCOUNTS = [
 ];
 
 export default function LoginPage({ onSwitchToSignup }) {
-  const { login, authLoading, requestPasswordReset } = useAuth();
+  const { login, authLoading, requestPasswordReset, localLogin, loginLocal } = useAuth();
+  const [localOrg, setLocalOrg] = useState('');
+  const [localPw, setLocalPw] = useState('');
   const [resetMode, setResetMode] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const [email, setEmail]       = useState('');
@@ -29,6 +31,13 @@ export default function LoginPage({ onSwitchToSignup }) {
     e.preventDefault();
     setError(null);
     const res = await login(email, password);
+    if (!res.ok) setError(res.error);
+  }
+
+  async function handleLocal(e) {
+    e.preventDefault();
+    setError(null);
+    const res = await loginLocal(localOrg || localLogin.orgs[0]?.slug, localPw);
     if (!res.ok) setError(res.error);
   }
 
@@ -90,6 +99,23 @@ export default function LoginPage({ onSwitchToSignup }) {
           <p className="auth-subtitle">Monitor and manage your organization&rsquo;s sensor network.</p>
 
           {error && <div className="auth-error">{error}</div>}
+
+          {localLogin.enabled && (
+            <form onSubmit={handleLocal} style={{ marginBottom: 20, paddingBottom: 16, borderBottom: '1px solid var(--border)' }}>
+              <p className="auth-subtitle" style={{ marginTop: 0 }}>
+                <strong>On-site sign-in</strong>: works without internet, on this server only.
+              </p>
+              <label className="auth-label" htmlFor="local-org">Organization</label>
+              <select id="local-org" className="input-field" value={localOrg || localLogin.orgs[0]?.slug || ''}
+                onChange={e => setLocalOrg(e.target.value)}>
+                {localLogin.orgs.map(o => <option key={o.slug} value={o.slug}>{o.name}</option>)}
+              </select>
+              <label className="auth-label" htmlFor="local-pw" style={{ marginTop: 12 }}>On-site password</label>
+              <input id="local-pw" className="input-field" type="password" autoComplete="off"
+                value={localPw} onChange={e => setLocalPw(e.target.value)} required />
+              <button className="btn-primary auth-submit-btn" type="submit">Sign in on site</button>
+            </form>
+          )}
 
           <form onSubmit={handleSubmit}>
             <label className="auth-label" htmlFor="login-email">Email</label>

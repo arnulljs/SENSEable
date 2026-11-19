@@ -18,6 +18,7 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useState,
 } from 'react';
 import { supabase } from '../lib/supabase';
+import { isCloudTier, fetchLocalLogin, localSignIn } from '../api';
 
 const AuthContext = createContext(null);
 
@@ -53,7 +54,37 @@ async function api(action, token, body) {
   return { ok: res.ok, status: res.status, data };
 }
 
+// On-site sign-in (no internet). Only the edge server's copy of the app offers
+// it: the edge answers /api/local-login, the cloud tier has no such route and
+// every cloud request needs a Supabase token, so a local session is worthless
+// on Vercel. Kept for this browser tab only.
+const LOCAL_KEY = 'senseable_local_session';
+const readLocal = () => {
+  if (isCloudTier) return null;
+  try { return JSON.parse(window.sessionStorage.getItem(LOCAL_KEY)); } catch { return null; }
+};
+
 export function AuthProvider({ children }) {
+  const [localSession, setLocalSession] = useState(readLocal);  // { slug, name, tenantId } | null
+  const [localLogin, setLocalLogin] = useState({ enabled: false, orgs: [] });
+  useEffect(() => {
+    if (isCloudTier) return;
+    fetchLocalLogin().then((r) => setLocalLogin({ enabled: !!r?.enabled, orgs: r?.orgs ?? [] }))
+      .catch(() => {});
+  }, []);
+  const loginLocal = useCallback(async (org, password) => {
+    if (!org || !password) return { ok: false, error: 'Choose an organization and enter the on-site password.' };
+    try {
+      const r = await localSignIn(org, password);
+      const s = { slug: r.slug, name: r.name, tenantId: r.tenantId };
+      try { window.sessionStorage.setItem(LOCAL_KEY, JSON.stringify(s)); } catch { /* tab-only then */ }
+      setLocalSession(s);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: /401/.test(e.message) ? 'Incorrect on-site password.' : e.message };
+    }
+  }, []);
+
   const [session, setSession] = useState(null);
   const [membership, setMembership] = useState(null); // tenant_for_auth row, or null
   const [authLoading, setAuthLoading] = useState(true);
@@ -104,6 +135,10 @@ export function AuthProvider({ children }) {
 
   // Shape the mock's fields from (session ⨝ membership).
   const currentUser = useMemo(() => {
+    if (localSession) {
+      return { id: 'local', email: '', fullName: 'On-site sign-in',
+               tenantId: localSession.tenantId, roleId: 'designer' };
+    }
     if (!session?.user || !membership) return null;
     return {
       id: session.user.id,
@@ -112,7 +147,7 @@ export function AuthProvider({ children }) {
       tenantId: membership.tenant_id,
       roleId: membership.role_id,
     };
-  }, [session, membership]);
+  }, [session, membership, localSession]);
 
   // The login lookup only carries ids, so the organization's real name, join
   // code and Tenant ID come from /api/orgs/me. Served by the
@@ -136,6 +171,10 @@ export function AuthProvider({ children }) {
   }, [membership, accessToken]);
 
   const currentOrg = useMemo(() => {
+    if (localSession) {
+      return { id: localSession.tenantId, slug: localSession.slug, name: localSession.name,
+               orgCode: null, tid: null, maxUsers: null };
+    }
     if (!membership) return null;
     // Details fetched for a previous sign-in are ignored rather than cleared.
     const info = orgInfo?.slug === membership.slug ? orgInfo : null;
@@ -146,9 +185,10 @@ export function AuthProvider({ children }) {
       tid: info?.mqtt_tid ?? null,
       maxUsers: info?.max_users ?? null,
     };
-  }, [membership, orgInfo]);
+  }, [membership, orgInfo, localSession]);
 
-  const role = useMemo(() => (membership ? { id: membership.role_id } : null), [membership]);
+  const role = useMemo(() => (localSession ? { id: 'designer' }
+    : membership ? { id: membership.role_id } : null), [membership, localSession]);
   const isDesigner = role?.id === 'designer';
   const isOperator = role?.id === 'operator';
 
@@ -174,7 +214,10 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(async () => {
-    await supabase.auth.signOut();
+    try { window.sessionStorage.removeItem(LOCAL_KEY); } catch { /* ignore */ }
+    setLocalSession(null);
+    // Offline, Supabase cannot be told; the local copy of its session goes regardless.
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
     setMembership(null);
   }, []);
 
@@ -317,7 +360,7 @@ export function AuthProvider({ children }) {
   const value = {
     currentUser, currentOrg, role, isDesigner, isOperator,
     orgUsers, authLoading, sessionReady, session,
-    login, logout, registerOrganization, joinOrganization, inviteOperator, removeMember,
+    login, logout, registerOrganization, localLogin, loginLocal, isLocalSession: !!localSession, joinOrganization, inviteOperator, removeMember,
     passwordSetup, linkError, completePasswordSetup, requestPasswordReset,
   };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

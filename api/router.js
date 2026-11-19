@@ -13,7 +13,7 @@
 
 import { readHandler } from './_db.js';
 import {
-  readDevices, readNotifications, readMapSensors, readFormulas, readReadings,
+  readDevices, readNotifications, readMapSensors, readFormulas, readReadings, readActuations,
   readSensorProfiles, readCommands,
 } from './_read.js';
 import {
@@ -34,6 +34,7 @@ const READS = {
   'map-sensors':         [readMapSensors,        10],
   // One port's readings over a time range, for "Export data" on the sensor page.
   'readings':            [(c, { tenantSlug, req }) => readReadings(c, { tenantSlug, ...req.query }), 0],
+  'actuations':          [(c, { req }) => readActuations(c, req.query), 0],
   'formulas':            [readFormulas,          30],
   'sensor-profiles':     [readSensorProfiles,    30],
 };
