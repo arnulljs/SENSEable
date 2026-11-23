@@ -62,6 +62,14 @@ export function dutyPct(raw) {
   return d === 255 ? 100 : Math.round((d / 256) * 1000) / 10;
 }
 
+// PWM frequency (Hz), whole number 10–1000 (firmware 2026-11-23). Out-of-range
+// or non-numeric → clamped to the 1000 Hz default.
+export function clampFreq(v) {
+  const n = Math.round(Number(v));
+  if (Number.isNaN(n)) return 1000;
+  return Math.min(1000, Math.max(10, n));
+}
+
 // "OUT3" | "out3" | 3 → 3
 function portNumber(port) {
   if (typeof port === 'number') return port;
@@ -93,6 +101,8 @@ export function buildActuatorCommand(device, actuator, out = {}) {
     cmd.state = on;                // binary carries explicit on/off
   } else {
     cmd.duty = on ? clampDuty(out.duty) : 0; // pwm off ⇒ duty 0 (8-bit)
+    // Optional per-output frequency; omit when not set so the node keeps its own.
+    if (out.freq != null) cmd.freq = clampFreq(out.freq);
   }
 
   return cmd;

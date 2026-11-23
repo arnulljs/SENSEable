@@ -457,7 +457,7 @@ export async function queueCommand(client, { deviceId, action, params = {}, issu
 // t, v, tid, nid, cid, ts — is dropped, so the envelope's identity and
 // addressing always come from the server. buildCommand spreads params over its
 // context, so passing the raw body would let a caller overwrite them.
-const COMMAND_FIELDS = ['port', 'mode', 'state', 'duty', 'dur', 'busId', 'chip', 'ch', 'ms'];
+const COMMAND_FIELDS = ['port', 'mode', 'state', 'duty', 'dur', 'freq', 'busId', 'chip', 'ch', 'ms'];
 const pickParams = (body) =>
   Object.fromEntries(COMMAND_FIELDS.filter((k) => body[k] != null).map((k) => [k, body[k]]));
 
@@ -500,14 +500,17 @@ export const postCommand = async (client, { body, caller }) => {
           SET mode = $3::actuator_mode,
               state = $4,
               duty = CASE WHEN $3::actuator_mode = 'pwm' THEN $5 ELSE a.duty END,
+              -- keep the current freq unless this PWM command set a new one
+              freq = CASE WHEN $3::actuator_mode = 'pwm' AND $7 IS NOT NULL THEN $7 ELSE a.freq END,
               dur = $6,
               last_ack = 'pending',
+              last_ack_msg = NULL,          -- a fresh command clears the old ack text
               updated_at = now()
          FROM devices d
         WHERE d.device_id = a.device_id AND d.node_id = $1 AND a.actuator_code = $2`,
       [nodeIdOf(deviceId), actuatorCode, e.mode,
        e.mode === 'bin' ? e.state : (e.duty > 0 && e.state !== 0 ? 1 : 0),
-       e.duty ?? null, e.dur]);
+       e.duty ?? null, e.dur, e.freq ?? null]);
   }
   return { ok: true, ...result };
 };

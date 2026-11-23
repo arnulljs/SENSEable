@@ -298,7 +298,7 @@ async function attachActuators(client, byDevice, tenantSlug) {
   const params = tenantSlug ? [tenantSlug] : [];
   const { rows } = await client.query(`
     SELECT a.actuator_code, a.name, a.port, a.channel, a.gpio, a.mode,
-           a.state, a.duty, a.dur, a.last_ack, a.updated_at,
+           a.state, a.duty, a.dur, a.freq, a.last_ack, a.last_ack_msg, a.updated_at,
            d.node_id, t.slug
     FROM actuators a
     JOIN devices d ON d.device_id = a.device_id
@@ -312,8 +312,9 @@ async function attachActuators(client, byDevice, tenantSlug) {
     dev.actuators.push({
       id: a.actuator_code, name: a.name, port: a.port,
       channel: a.channel, gpio: a.gpio, mode: a.mode,
-      state: a.state, duty: a.duty, dur: a.dur,
-      lastAck: a.last_ack, updatedAt: new Date(a.updated_at).getTime(),
+      state: a.state, duty: a.duty, dur: a.dur, freq: a.freq,
+      lastAck: a.last_ack, lastAckMsg: a.last_ack_msg,
+      updatedAt: new Date(a.updated_at).getTime(),
     });
   }
 }

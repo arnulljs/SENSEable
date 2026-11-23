@@ -76,7 +76,7 @@ export function buildBusRecovery({ tid, nid, busId = 0, cid, ts }) {
 }
 
 // Branch B — multi-channel actuator driver.
-export function buildActuate({ tid, nid, port, mode, state, duty, dur = 0, cid, ts }) {
+export function buildActuate({ tid, nid, port, mode, state, duty, dur = 0, freq, cid, ts }) {
   const p = parsePortNumber(port);
   if (!Number.isInteger(p) || p < 1 || p > 8) {
     throw new Error('port must map to OUT1..OUT8 (integer 1..8)');
@@ -102,6 +102,15 @@ export function buildActuate({ tid, nid, port, mode, state, duty, dur = 0, cid, 
     const dy = reqInt(duty, 'duty');
     if (dy < 0 || dy > 255) throw new Error('duty must be 0..255 (8-bit) for mode "pwm"');
     cmd.duty = dy;
+
+    // Optional per-output PWM frequency (firmware 2026-11-23): whole number
+    // 10–1000 Hz. Omitted → the node keeps its current frequency. Number on the
+    // wire (reqInt coerces a numeric string). Never sent in mode "bin".
+    if (freq != null) {
+      const f = reqInt(freq, 'freq');
+      if (f < 10 || f > 1000) throw new Error('freq must be a whole number 10..1000 Hz for mode "pwm"');
+      cmd.freq = f;
+    }
     // Forward an explicit state:0 in PWM mode: the firmware treats it as an
     // unconditional STOP regardless of duty. Only 0 is forwarded — a PWM "on"
     // is expressed by its duty alone. (Same rule, and same reason, as the edge.)

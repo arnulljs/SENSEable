@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { macSuffixOf } from '../api';
-import { buildActuatorCommand, clampDuty, dutyPct } from '../mockData';
+import { buildActuatorCommand, clampDuty, dutyPct, clampFreq } from '../mockData';
 import EditableName from '../components/EditableName';
 import ActuationHistory from '../components/ActuationHistory';
 
@@ -77,16 +77,17 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
   const [draft, setDraft] = useState({
     mode: a.mode,
     duty: a.duty,
+    freq: a.freq ?? 1000,       // PWM frequency (Hz); 1000 is the node's reboot default
     durSec: a.dur ? a.dur / 1000 : 0,
   });
 
   // Re-sync when the device reports something we didn't stage — an ack landing,
   // or another operator commanding the same output. Previous-prop pattern, so
   // no effect and no cascading render.
-  const [prevCommitted, setPrevCommitted] = useState({ mode: a.mode, duty: a.duty, dur: a.dur });
-  if (prevCommitted.mode !== a.mode || prevCommitted.duty !== a.duty || prevCommitted.dur !== a.dur) {
-    setPrevCommitted({ mode: a.mode, duty: a.duty, dur: a.dur });
-    setDraft({ mode: a.mode, duty: a.duty, durSec: a.dur ? a.dur / 1000 : 0 });
+  const [prevCommitted, setPrevCommitted] = useState({ mode: a.mode, duty: a.duty, dur: a.dur, freq: a.freq });
+  if (prevCommitted.mode !== a.mode || prevCommitted.duty !== a.duty || prevCommitted.dur !== a.dur || prevCommitted.freq !== a.freq) {
+    setPrevCommitted({ mode: a.mode, duty: a.duty, dur: a.dur, freq: a.freq });
+    setDraft({ mode: a.mode, duty: a.duty, freq: a.freq ?? 1000, durSec: a.dur ? a.dur / 1000 : 0 });
   }
 
   const [showCmd, setShowCmd] = useState(false);
@@ -128,6 +129,7 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
   const dirty =
     draft.mode !== a.mode ||
     (draft.mode === 'pwm' && draft.duty !== a.duty) ||
+    (draft.mode === 'pwm' && clampFreq(draft.freq) !== (a.freq ?? 1000)) ||
     Math.round(draft.durSec * 1000) !== a.dur;
 
   // UNITS: the wire protocol carries `dur` in MILLISECONDS — the firmware does
@@ -151,6 +153,8 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
       mode: draft.mode,
       state,
       duty: draft.mode === 'pwm' ? (stopping ? 0 : clampDuty(draft.duty)) : undefined,
+      // Only on a PWM start — a stop is just duty 0, and the node keeps its freq.
+      freq: draft.mode === 'pwm' && !stopping ? clampFreq(draft.freq) : undefined,
       dur: stopping ? 0 : Math.round(Math.max(0, Number(draft.durSec) || 0) * 1000),
     });
     if (packet) setLastPacket(packet);
@@ -203,6 +207,24 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
         </div>
       )}
 
+      {/* PWM frequency (Hz), whole number 10–1000. Staged; omitted in binary
+          mode and on stop. Default 1000; "now" is the node's reported value. */}
+      {isPwm && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+          <span style={{ fontSize: 12, color: 'var(--text-2)', width: 48 }}>Freq</span>
+          <input
+            className="input-field" type="number" min={10} max={1000} step={1}
+            value={draft.freq}
+            onChange={e => setDraft(d => ({ ...d, freq: e.target.value }))}
+            onBlur={e => setDraft(d => ({ ...d, freq: clampFreq(e.target.value) }))}
+            style={{ width: 90, padding: '4px 8px', fontSize: 12 }}
+          />
+          <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+            Hz (10–1000){a.freq != null ? ` · now ${a.freq}` : ''}
+          </span>
+        </div>
+      )}
+
       {/* Auto-off window, in seconds. 0 = hold until the next command. */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
         <span style={{ fontSize: 12, color: 'var(--text-2)', width: 48 }}>Auto-off</span>
@@ -250,6 +272,14 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
       {inFlight && (
         <div style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 8 }}>
           A command is in progress on this output — Start is locked until it completes.
+        </div>
+      )}
+
+      {/* Failure reason from the node's ACK (e.g. a frequency that the hardware
+          can't produce). Shown right on the output, not only in Notifications. */}
+      {a.lastAckMsg && ackClass(a.lastAck) === 'Fault' && (
+        <div style={{ fontSize: 11, color: 'var(--red-text, #B91C1C)', marginBottom: 8 }}>
+          {a.lastAckMsg}
         </div>
       )}
 
@@ -312,6 +342,7 @@ export default function Actuators({ devices: devicesProp, onCommandActuator, can
             mode: out.mode === 'bin' ? 'bin' : 'pwm',
             state: out.state ? 1 : 0,
             duty: out.mode === 'bin' ? x.duty : clampDuty(out.duty),
+            freq: out.mode === 'pwm' && out.freq != null ? clampFreq(out.freq) : x.freq,
             dur: Math.max(0, Math.round(Number(out.dur) || 0)),
             lastAck: 'success',
             updatedAt: Date.now(),
