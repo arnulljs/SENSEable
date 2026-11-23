@@ -501,7 +501,7 @@ export const postCommand = async (client, { body, caller }) => {
               state = $4,
               duty = CASE WHEN $3::actuator_mode = 'pwm' THEN $5 ELSE a.duty END,
               -- keep the current freq unless this PWM command set a new one
-              freq = CASE WHEN $3::actuator_mode = 'pwm' AND $7 IS NOT NULL THEN $7 ELSE a.freq END,
+              freq = CASE WHEN $3::actuator_mode = 'pwm' AND $7::smallint IS NOT NULL THEN $7::smallint ELSE a.freq END,
               dur = $6,
               last_ack = 'pending',
               last_ack_msg = NULL,          -- a fresh command clears the old ack text
