@@ -622,6 +622,7 @@ export default function App() {
             mode,
             state,
             duty: mode === 'pwm' ? clampDuty(out.duty) : a.duty,
+            freq: mode === 'pwm' && out.freq != null ? out.freq : a.freq,
             dur,
             lastAck: 'pending',
             updatedAt: Date.now(),
@@ -639,6 +640,7 @@ export default function App() {
       mode,
       state,
       duty: mode === 'pwm' ? clampDuty(out.duty) : undefined,
+      freq: out.freq,
       dur,
     }).catch(() => {
       setAllDevicesState(prev => prev.map(d => (d.id !== deviceId ? d : {
