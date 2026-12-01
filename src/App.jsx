@@ -9,6 +9,7 @@ import Notifications from './pages/Notifications';
 import Calibration from './pages/Calibration';
 import Actuators from './pages/Actuators';
 import Team from './pages/Team';
+import Guide from './pages/Guide';
 import LoginPage from './pages/LoginPage';
 import CreateAccountPage from './pages/CreateAccountPage';
 import SetPasswordPage from './pages/SetPasswordPage';
@@ -178,7 +179,7 @@ export default function App() {
   setActor(currentUser ? { name: currentUser.fullName, role: currentUser.roleId } : null);
 
   // Top-level navigation
-  const [currentPage, setCurrentPage] = useState('home'); // 'home' | 'notifications' | 'calibration' | 'control' | 'team'
+  const [currentPage, setCurrentPage] = useState('home'); // 'home' | 'notifications' | 'calibration' | 'control' | 'team' | 'guide'
 
   // The device list lives here as App-level state so Edit Sensor edits persist and
   // propagate to every page that reads them for the rest of the session.
@@ -711,6 +712,8 @@ export default function App() {
         return <Actuators devices={orgDevices} onCommandActuator={commandActuator} canEdit={isDesigner && !isReadOnlyTier} onRenameActuator={renameActuatorName} orgName={currentOrg?.name ?? tenantSlug} />;
       case 'team':
         return <Team />;
+      case 'guide':
+        return <Guide onNavigate={handleNavigate} />;
       default:
         return overview;
     }

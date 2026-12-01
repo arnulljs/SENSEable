@@ -35,6 +35,13 @@ const IconTeam = () => (
   </svg>
 );
 
+const IconGuide = () => (
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3.5 4.5c2.2-1 4.4-1 6.5.5 2.1-1.5 4.3-1.5 6.5-.5v11c-2.2-1-4.4-1-6.5.5-2.1-1.5-4.3-1.5-6.5-.5z" />
+    <path d="M10 5v11" />
+  </svg>
+);
+
 const IconLogout = () => (
   <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
     <path d="M7.5 17.5H5a1.5 1.5 0 01-1.5-1.5v-12A1.5 1.5 0 015 2.5h2.5M13 14l4-4-4-4M17 10H7.5" />
@@ -56,6 +63,7 @@ const NAV_ITEMS = [
   { id: 'calibration',   label: 'Calibration',   Icon: IconWrench  },
   { id: 'control',       label: 'Control',       Icon: IconControl },
   { id: 'team',          label: 'Team',          Icon: IconTeam    },
+  { id: 'guide',         label: 'Guide',         Icon: IconGuide   },
 ];
 
 export default function Sidebar({ currentPage, onNavigate, unreadCount }) {
