@@ -15,12 +15,14 @@ import { readHandler } from './_db.js';
 import {
   readDevices, readNotifications, readMapSensors, readFormulas, readReadings, readActuations,
   readSensorProfiles, readCommands,
+  readMapProfiles,
 } from './_read.js';
 import {
   writeHandler, markAllNotificationsRead, markNotificationRead,
   createFormula, deleteFormula, fitLinear, assignPortFormula, saveMapSensors,
   renameDevice, renameModule, renameActuator, setPortEnabled,
   updatePortConfig, createSensorProfile, deleteSensorProfile,
+  saveMapProfile, deleteMapProfile,
   removeDevice, removeModule, removePort, postCommand,
 } from './_write.js';
 
@@ -32,6 +34,7 @@ const READS = {
                             readCommands(c, { tenantSlug, deviceId: req.query?.device ?? null }), 2],
   'notifications':       [readNotifications,      5],
   'map-sensors':         [readMapSensors,        10],
+  'map-profiles':        [readMapProfiles,       10],
   // One port's readings over a time range, for "Export data" on the sensor page.
   'readings':            [(c, { tenantSlug, req }) => readReadings(c, { tenantSlug, ...req.query }), 0],
   'actuations':          [(c, { req }) => readActuations(c, req.query), 0],
@@ -52,6 +55,8 @@ const WRITES = [
 
   // Designer-only (A-12): Operators view the map but may not rearrange it.
   ['PUT',    ['map-sensors'],                          saveMapSensors, { designerOnly: true }],
+  ['PUT',    ['map-profiles'],                         saveMapProfile, { designerOnly: true }],
+  ['DELETE', ['map-profiles', ':id'],                  deleteMapProfile, { designerOnly: true }],
 
   ['POST',   ['sensor-profiles'],                      createSensorProfile],
   ['DELETE', ['sensor-profiles', ':id'],               deleteSensorProfile],

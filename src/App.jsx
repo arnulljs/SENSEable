@@ -14,11 +14,8 @@ import CreateAccountPage from './pages/CreateAccountPage';
 import SetPasswordPage from './pages/SetPasswordPage';
 import { useAuth } from './context/AuthContext';
 import { connectRealtime } from './realtime';
-import {
-  computeSensorStatus,
-  buildActuatorCommand,
-  clampDuty,
-} from './mockData';
+import { computeSensorStatus } from './lib/sensorStatus';
+import { clampDuty } from './lib/actuation';
 import {
   fetchDevices, actuate, setTenant, setActor,
   renameDevice as apiRenameDevice,
@@ -183,8 +180,7 @@ export default function App() {
   // Top-level navigation
   const [currentPage, setCurrentPage] = useState('home'); // 'home' | 'notifications' | 'calibration' | 'control' | 'team'
 
-  // The FULL (unfiltered, all-tenants) device list lives here as App-level
-  // state — not a static mockData import — so Edit Sensor edits persist and
+  // The device list lives here as App-level state so Edit Sensor edits persist and
   // propagate to every page that reads them for the rest of the session.
   // `orgDevices` below is just a tenant-scoped *view* over this state; the
   // edit itself always happens against the full list so it isn't lost when
@@ -263,11 +259,8 @@ export default function App() {
   const [selectedSensor, setSelectedSensor] = useState(null); // { deviceId, moduleId, portId }
 
   // ── Tenant scoping ────────────────────────────────────────────────────
-  // `notifications` in mockData.js is still a single global array (see the
-  // comments there) — this filter is the seam. Once it comes from a real
-  // per-tenant API response instead of a static import, this `useMemo`
-  // goes away entirely and the prop below just passes through whatever the
-  // API already scoped to the signed-in org.
+  // Both tiers scope /devices to the declared tenant; this filter is a second
+  // guard so a response that raced a tenant switch can't paint the old org.
   const orgDevices = useMemo(
     () => (tenantSlug ? allDevicesState.filter(d => d.tenantId === tenantSlug) : []),
     [allDevicesState, tenantSlug]
@@ -421,16 +414,6 @@ export default function App() {
     }));
   }
 
-  // Issues an actuator command from the Control page. Builds the downlink
-  // command packet (the exact wire shape the backend/MQTT path will publish)
-  // and optimistically applies the resulting output state to the actuator on
-  // the owning device. Kept here — not in the page — so App stays the single
-  // owner of device state, exactly like updatePort above. Returns the built
-  // packet so the Control page can show it in its command inspector.
-  //
-  // `lastAck` is set optimistically to 'ok' because there's no broker yet to
-  // return a real acknowledgment packet; once MQTT is wired, this becomes
-  // 'pending' on send and flips to the ack's `res` value when it arrives.
   // ── Renames (device / expansion board / actuator) ─────────────────────
   // Optimistically patch the shared devices state so the new name shows
   // instantly everywhere it's referenced, then persist to the backend (which
@@ -594,23 +577,23 @@ export default function App() {
   }
 
   function commandActuator(deviceId, actuatorId, out) {
-    // Returns null rather than throwing: ActuatorCard already treats a null
-    // packet as "command not sent", so this reuses that path instead of
-    // surfacing an exception from inside a click handler.
-    if (isReadOnlyTier) return null;
+    // Resolves to the envelope the SERVER built and published (what the node
+    // actually receives), or null if nothing was sent. The Control page shows
+    // that envelope under "View command", so it can never disagree with the
+    // wire the way a locally built preview could.
+    if (isReadOnlyTier) return Promise.resolve(null);
 
     const device = allDevicesState.find(d => d.id === deviceId);
     const actuator = device?.actuators?.find(a => a.id === actuatorId);
-    if (!device || !actuator) return null;
+    if (!device || !actuator) return Promise.resolve(null);
 
-    const packet = buildActuatorCommand(device, actuator, out);
     const mode = out.mode === 'bin' ? 'bin' : 'pwm';
     const state = out.state ? 1 : 0;
     const dur = Math.max(0, Math.round(Number(out.dur) || 0));
 
     // Optimistic: reflect the intent immediately as 'pending'. The REAL ack
     // lifecycle (started → completed/stopped, or failed/error) arrives through
-    // the /devices poll, which mergeTelemetry now folds in from the backend.
+    // the /devices poll, which mergeTelemetry folds in from the backend.
     setAllDevicesState(prev => prev.map(d => {
       if (d.id !== deviceId) return d;
       return {
@@ -625,32 +608,36 @@ export default function App() {
             freq: mode === 'pwm' && out.freq != null ? out.freq : a.freq,
             dur,
             lastAck: 'pending',
+            lastAckMsg: null,
             updatedAt: Date.now(),
           };
         }),
       };
     }));
 
-    // Publish through the backend: it resolves the broker `tid` from
-    // tenants.mqtt_tid, stamps a real cid, logs the command, and publishes to
-    // usc/thesis/{tid}/{nid}/cmd if a broker is connected. Fire-and-forget; on
-    // network failure flag the actuator so the badge reflects it.
-    actuate(deviceId, {
+    // The backend resolves the broker `tid`, stamps a real cid, logs the
+    // command and publishes it. On failure the actuator is flagged with the
+    // server's reason, so the card says why instead of just "failed".
+    return actuate(deviceId, {
       actuatorId,
       mode,
       state,
       duty: mode === 'pwm' ? clampDuty(out.duty) : undefined,
       freq: out.freq,
       dur,
-    }).catch(() => {
-      setAllDevicesState(prev => prev.map(d => (d.id !== deviceId ? d : {
-        ...d,
-        actuators: (d.actuators || []).map(a =>
-          a.id === actuatorId ? { ...a, lastAck: 'failed', updatedAt: Date.now() } : a),
-      })));
-    });
-
-    return packet;
+    }).then(
+      (res) => res?.envelope ?? null,
+      (e) => {
+        setAllDevicesState(prev => prev.map(d => (d.id !== deviceId ? d : {
+          ...d,
+          actuators: (d.actuators || []).map(a =>
+            a.id === actuatorId
+              ? { ...a, lastAck: 'failed', lastAckMsg: e?.message ?? 'command not sent', updatedAt: Date.now() }
+              : a),
+        })));
+        return null;
+      },
+    );
   }
 
   // Not signed in → the whole app is just the auth screens. Everything

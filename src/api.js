@@ -249,6 +249,11 @@ export const fetchFormulas = () => get('/formulas');
 // PUT replaces the tenant's whole set: [{ deviceId, moduleId, portId, x, y }].
 export const fetchMapSensors = () => get('/map-sensors');
 export const saveMapSensors = (list) => send('PUT', '/map-sensors', list);
+// Saved map layouts ("Save as Profile"), shared by the whole organization and
+// identical on both tiers. Saving under an existing name replaces it.
+export const fetchMapProfiles = () => get('/map-profiles');
+export const saveMapProfile = (name, layout) => send('PUT', '/map-profiles', { name, layout });
+export const deleteMapProfile = (id) => send('DELETE', `/map-profiles/${encodeURIComponent(id)}`);
 
 // ── Writes (edge tier only — 405 on cloud) ──────────────────────────────────
 

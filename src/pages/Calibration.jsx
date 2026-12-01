@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { connectRig, serialSupported } from '../lib/calRig';
-import { savedFormulas as initialFormulas } from '../mockData';
 import {
   fetchFormulas, createFormula, deleteFormula as apiDeleteFormula,
   isReadOnlyTier,
@@ -121,27 +120,28 @@ export default function Calibration({
   const [guidedLabel, setGuidedLabel]   = useState('');
 
   // ── Manage Formulas state ─────────────────────────────────────────────────
-  // Seeded from mockData so the page renders instantly and still works with no
-  // backend, then hydrated from the API below. The formula bank is a REAL
+  // Loaded from the API (null until the first answer). The formula bank is a REAL
   // server-side resource (calibration_formulas), not local scratch state — a
   // formula saved here is what the ingest pipeline evaluates against incoming
   // ADC counts. Channel assignments are not kept here at all: each port in
   // `devices` carries its own formulaLabel, so a channel is always named by its
   // node as well as its board address (every ADS1115 defaults to 0x48).
-  const [formulas, setFormulas]           = useState(initialFormulas);
+  const [loaded, setLoaded]               = useState(null);   // null = loading
+  const formulas = loaded ?? EMPTY;
   const [syncErr, setSyncErr]             = useState('');
   const [busy, setBusy]                   = useState(false);
 
-  // Pull the authoritative bank once on mount. On failure we keep the seed data
-  // and say so, rather than blanking a page the operator may be
-  // mid-calibration on.
+  // Pull the organization's bank on mount. On failure keep whatever was last
+  // loaded (nothing, on a first load) and say so: no placeholder formulas are
+  // ever shown, because a formula listed here is one an operator can assign.
   const hydrate = useCallback(async () => {
     try {
       const f = await fetchFormulas();
-      if (Array.isArray(f)) setFormulas(f);
+      setLoaded(Array.isArray(f) ? f : []);
       setSyncErr('');
     } catch (e) {
-      setSyncErr(`Showing local data — could not reach the server (${e.message})`);
+      setLoaded((prev) => prev ?? []);
+      setSyncErr(`Could not load the formula bank from the server (${e.message})`);
     }
   }, []);
 
@@ -715,10 +715,12 @@ export default function Calibration({
             <div className="cal-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <span style={{ fontSize: 13.5, fontWeight: 700 }}>Manage Formulas</span>
-                <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>{formulas.length} saved</span>
+                <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>{loaded === null ? "" : `${formulas.length} saved`}</span>
               </div>
 
-              {formulas.length === 0
+              {loaded === null
+                ? <p style={{ fontSize: 12.5, color: 'var(--text-3)' }}>Loading formulas…</p>
+                : formulas.length === 0
                 ? <p style={{ fontSize: 12.5, color: 'var(--text-3)' }}>No formulas saved yet.</p>
                 : (
                   <table className="formula-table">

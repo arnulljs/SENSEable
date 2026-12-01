@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { macSuffixOf } from '../api';
-import { buildActuatorCommand, clampDuty, dutyPct, clampFreq } from '../mockData';
+import { clampDuty, dutyPct, clampFreq } from '../lib/actuation';
 import EditableName from '../components/EditableName';
 import ActuationHistory from '../components/ActuationHistory';
 
@@ -18,11 +18,10 @@ const EMPTY = [];
 //
 // Because PWM outputs are localized on the ESP32 mainboard (LEDC), actuators
 // are grouped BY NODE here, parallel to how DeviceOverview groups sensors by
-// module. `devices` arrives already tenant-scoped from App (with a mockData
-// fallback for standalone/jsdom rendering). Every control action calls
-// `onCommandActuator`, which builds the downlink command packet and applies
-// the optimistic new state — so this page never owns device state in the real
-// app; App remains the single data seam.
+// module. `devices` arrives already tenant-scoped from App. Every control
+// action calls `onCommandActuator`, which sends the command through the
+// backend and applies the optimistic new state, so this page never owns device
+// state; App remains the single data seam.
 
 function ago(ts) {
   const s = Math.floor((Date.now() - ts) / 1000);
@@ -149,15 +148,17 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
     // window on a command whose whole purpose is to stop is meaningless — and
     // arming a timer here is how the earlier dur=1 workaround accidentally
     // became the only way to turn something off.
-    const packet = onCommand(device.id, a.id, {
+    // Resolves to the envelope the server published (null if not sent); that
+    // is what "View command" shows, so it always matches the wire.
+    setLastPacket(null);
+    Promise.resolve(onCommand(device.id, a.id, {
       mode: draft.mode,
       state,
       duty: draft.mode === 'pwm' ? (stopping ? 0 : clampDuty(draft.duty)) : undefined,
       // Only on a PWM start — a stop is just duty 0, and the node keeps its freq.
       freq: draft.mode === 'pwm' && !stopping ? clampFreq(draft.freq) : undefined,
       dur: stopping ? 0 : Math.round(Math.max(0, Number(draft.durSec) || 0) * 1000),
-    });
-    if (packet) setLastPacket(packet);
+    })).then((envelope) => { if (envelope) setLastPacket(envelope); });
   }
 
   return (
@@ -308,7 +309,7 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
         }}>
           {lastPacket
             ? JSON.stringify(lastPacket, null, 2)
-            : '// Configure the output above, then press Start to issue a command.'}
+            : '// After Start or Stop, the exact command the server published appears here.'}
         </pre>
       )}
     </div>
@@ -317,39 +318,12 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
 
 export default function Actuators({ devices: devicesProp, onCommandActuator, canEdit = false, onRenameActuator, orgName }) {
   const [tab, setTab] = useState('control');
-  const hasHandler = typeof onCommandActuator === 'function';
-
-  // In the real app, render purely from App's tenant-scoped `devices` prop and
-  // route every command through `onCommandActuator` (App owns the state). When
-  // rendered standalone (no handler — e.g. jsdom render tests), keep a local
-  // optimistic copy so the controls still work in isolation.
-  const [fallbackDevices, setFallbackDevices] = useState(
-    () => (hasHandler ? null : (devicesProp ?? EMPTY))
-  );
-  const devices = hasHandler ? (devicesProp ?? []) : fallbackDevices;
-
-  const command = hasHandler
+  // No handler (rendered outside App) → controls do nothing rather than
+  // pretending to send.
+  const devices = devicesProp ?? EMPTY;
+  const command = typeof onCommandActuator === 'function'
     ? onCommandActuator
-    : (deviceId, actId, out) => {
-        const device = fallbackDevices.find(d => d.id === deviceId);
-        const actuator = device?.actuators?.find(x => x.id === actId);
-        if (!device || !actuator) return null;
-        const packet = buildActuatorCommand(device, actuator, out);
-        setFallbackDevices(prev => prev.map(d => (d.id !== deviceId ? d : {
-          ...d,
-          actuators: d.actuators.map(x => (x.id !== actId ? x : {
-            ...x,
-            mode: out.mode === 'bin' ? 'bin' : 'pwm',
-            state: out.state ? 1 : 0,
-            duty: out.mode === 'bin' ? x.duty : clampDuty(out.duty),
-            freq: out.mode === 'pwm' && out.freq != null ? clampFreq(out.freq) : x.freq,
-            dur: Math.max(0, Math.round(Number(out.dur) || 0)),
-            lastAck: 'success',
-            updatedAt: Date.now(),
-          })),
-        })));
-        return packet;
-      };
+    : () => Promise.resolve(null);
 
   const totalActuators = devices.reduce((n, d) => n + (d.actuators?.length || 0), 0);
 

@@ -2,7 +2,6 @@
 import { useEffect, useState } from 'react';
 import GaugeCard from '../components/GaugeCard';
 import { statusLabel, windowLine, fmt } from '../lib/windowStats';
-import { sensorProfiles as defaultProfiles } from '../mockData';
 import { fetchReadings, fetchSensorProfiles, createSensorProfile, deleteSensorProfile } from '../api';
 
 // "Export data" ranges. `null` = the rows on screen (no server call).
@@ -17,15 +16,8 @@ const EXPORT_RANGES = [
 ];
 
 // Saved sensor profiles live in the database (/api/sensor-profiles), per
-// organization, so they survive sign-out and are shared by its members. The
-// mockData defaults are built-in presets: listed unless the organization saved
-// one under the same name, and never deletable.
-const withBuiltins = (saved) => [
-  ...saved,
-  ...defaultProfiles
-    .filter((d) => !saved.some((p) => p.name === d.name))
-    .map((d) => ({ ...d, builtin: true })),
-];
+// organization, so they survive sign-out and are shared by its members. Only
+// the organization's own profiles are listed; there are no built-in ones.
 
 // ── Tiny SVG line chart ──────────────────────────────────────────────────────
 function TrendChart({ history, rangeMin, rangeMax }) {
@@ -271,10 +263,8 @@ function EditSensorModal({ port, profiles, onSaveProfile, onDeleteProfile, onSav
               {profiles.map(p => (
                 <div className="saved-profile-row" key={p.id}>
                   <span>{p.name}</span>
-                  {!p.builtin && (
-                    <button className="dp-del" title="Delete profile"
-                      onClick={() => handleDelete(p.id)}>✕</button>
-                  )}
+                  <button className="dp-del" title="Delete profile"
+                    onClick={() => handleDelete(p.id)}>✕</button>
                 </div>
               ))}
             </div>
@@ -307,7 +297,7 @@ export default function SensorDetail({ device, module, port, onBack, onUpdatePor
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
   const [saved, setSaved] = useState([]);
-  const profiles = withBuiltins(saved);
+  const profiles = saved;
 
   useEffect(() => {
     let alive = true;

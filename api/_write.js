@@ -38,6 +38,8 @@ const bad = (status, message) => Object.assign(new Error(message), { status });
 // The frontend's device id is `${slug}:${nodeId}`; the database stores node_id.
 const nodeIdOf = (deviceId) => String(deviceId ?? '').split(':').slice(1).join(':');
 
+// ═══ MIRROR BEGIN config-writes-1 ═══ byte-identical copy in SENSEable-API src/config.js;
+// scripts/drift-check.mjs fails if the two differ. Edit both or neither.
 // ── Notifications ───────────────────────────────────────────────────────────
 
 export const markAllNotificationsRead = async (client) => {
@@ -187,6 +189,38 @@ export const saveMapSensors = async (client, { body }) => {
   }));
 };
 
+// Saved map layouts. One per (organization, name): saving under an existing
+// name replaces it, which is what "Save as Profile" with the same name means.
+const MAP_PROFILE_MAX_BYTES = 1_000_000;
+export const saveMapProfile = async (client, { tenantSlug, body }) => {
+  const name = String(body?.name ?? '').trim().slice(0, 120);
+  const layout = body?.layout;
+  if (!name) throw bad(400, 'profile name required');
+  if (!layout || typeof layout !== 'object' || Array.isArray(layout)
+      || (layout.sensors != null && !Array.isArray(layout.sensors))
+      || (layout.shapes != null && !Array.isArray(layout.shapes))) {
+    throw bad(400, 'layout must be an object with sensors/shapes arrays');
+  }
+  const json = JSON.stringify(layout);
+  if (json.length > MAP_PROFILE_MAX_BYTES) throw bad(413, 'map layout is too large to save');
+  const { rows } = await client.query(
+    `INSERT INTO map_profiles (tenant_id, name, layout)
+     VALUES ((SELECT tenant_id FROM tenants WHERE slug = $1), $2, $3::jsonb)
+     ON CONFLICT (tenant_id, name) DO UPDATE SET layout = EXCLUDED.layout
+     RETURNING map_profile_id, name, layout, updated_at`,
+    [tenantSlug, name, json]);
+  return { id: rows[0].map_profile_id, tenantId: tenantSlug, name: rows[0].name,
+           layout: rows[0].layout, updatedAt: new Date(rows[0].updated_at).toISOString() };
+};
+
+export const deleteMapProfile = async (client, { id }) => {
+  const { rowCount } = await client.query(
+    'DELETE FROM map_profiles WHERE map_profile_id::text = $1', [String(id)]);
+  if (!rowCount) throw bad(404, 'map profile not found');
+  return { ok: true };
+};
+// ═══ MIRROR END config-writes-1 ═══
+
 // ── Renames and inventory edits ─────────────────────────────────────────────
 // `configured = true` is what distinguishes a name a human chose from the
 // generated placeholder provisioning assigned, so it is set on every rename.
@@ -213,6 +247,8 @@ export const renameModule = async (client, { deviceId, moduleId, body }) => {
   return { ok: true, name };
 };
 
+// ═══ MIRROR BEGIN config-writes-2 ═══ byte-identical copy in SENSEable-API src/config.js;
+// scripts/drift-check.mjs fails if the two differ. Edit both or neither.
 // ── Sensor metadata (Edit Sensor) ───────────────────────────────────────────
 // Label, unit, range and safe band of one port. The same rules as the Edit
 // Sensor form, checked again here: the browser is not a trust boundary.
@@ -266,6 +302,7 @@ export const deleteSensorProfile = async (client, { id }) => {
   if (!rowCount) throw bad(404, 'profile not found');
   return { ok: true };
 };
+// ═══ MIRROR END config-writes-2 ═══
 
 export const renameActuator = async (client, { deviceId, actuatorId, body }) => {
   const name = String(body?.name ?? '').trim();

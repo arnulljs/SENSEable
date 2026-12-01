@@ -320,6 +320,8 @@ async function attachActuators(client, byDevice, tenantSlug) {
 }
 
 // ── Smaller read models ─────────────────────────────────────────────────────
+// ═══ MIRROR BEGIN config-reads ═══ byte-identical copy in SENSEable-API src/config.js;
+// scripts/drift-check.mjs fails if the two differ. Edit both or neither.
 export async function readNotifications(client, { tenantSlug = null } = {}) {
   const filter = tenantSlug ? 'WHERE t.slug = $1' : '';
   const params = tenantSlug ? [tenantSlug] : [];
@@ -384,6 +386,23 @@ export async function readMapSensors(client, { tenantSlug = null } = {}) {
     portId: r.port_code,
   }));
 }
+
+// Saved map layouts ("Save as Profile" on the Interactive Map), shared by the
+// whole organization. `layout` is the canvas snapshot {sensors, shapes, ...}.
+export async function readMapProfiles(client, { tenantSlug = null } = {}) {
+  const filter = tenantSlug ? 'WHERE t.slug = $1' : '';
+  const params = tenantSlug ? [tenantSlug] : [];
+  const { rows } = await client.query(`
+    SELECT mp.map_profile_id, mp.name, mp.layout, mp.updated_at, t.slug
+    FROM map_profiles mp JOIN tenants t ON t.tenant_id = mp.tenant_id
+    ${filter}
+    ORDER BY mp.name`, params);
+  return rows.map((r) => ({
+    id: r.map_profile_id, tenantId: r.slug, name: r.name, layout: r.layout,
+    updatedAt: new Date(r.updated_at).toISOString(),
+  }));
+}
+// ═══ MIRROR END config-reads ═══
 
 export async function readCommands(client, { tenantSlug = null, deviceId = null } = {}) {
   const where = [];

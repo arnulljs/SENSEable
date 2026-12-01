@@ -8,9 +8,9 @@
 // drawing, dragging, save/export/import, clear canvas) is gone entirely
 // rather than just disabled, so there's nothing to discover that wouldn't
 // work anyway.
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Stage, Layer, Rect, Circle, Text, Group, Line } from 'react-konva';
-import { fetchMapSensors, saveMapSensors } from '../api';
+import { fetchMapSensors, saveMapSensors, fetchMapProfiles, saveMapProfile, deleteMapProfile } from '../api';
 
 // Stable identity: a fresh [] on each render would change hook dependency
 // identity every pass, defeating the memoisation below.
@@ -127,15 +127,11 @@ const IconLoad = () => (
   </svg>
 );
 
-// localStorage keys for named save profiles. Namespaced per tenant so a
-// Designer's saved layouts are scoped to their own organization's "shared
-// database" of layouts (per the thesis's LAYOUTS table, tenant-scoped) —
-// switching organizations never shows another tenant's maps. A real
-// backend replaces this with GET/POST against /api/orgs/:id/layouts
-// (the LAYOUTS + LAYOUT_NODES tables) without touching anything below.
-function profilesKey(tenantId) {
-  return `senseful_map_profiles::${tenantId || 'default'}`;
-}
+// Saved map profiles live in the database (/api/map-profiles), per
+// organization, so the cloud site and the on-site dashboard list the same ones.
+// They used to live in this browser's localStorage under this key; that copy
+// is uploaded once (by a Designer) and then removed. See migrateLegacyProfiles.
+const legacyProfilesKey = (tenantId) => `senseful_map_profiles::${tenantId || 'default'}`;
 
 // Sidebar width — bigger default so labels like "Dissolved Oxygen" plus
 // the board name they belong to don't get cramped, but still adjustable
@@ -157,23 +153,20 @@ function loadSidebarWidth() {
   }
 }
 
-function loadProfilesFromStorage(tenantId) {
+function readLegacyProfiles(tenantId) {
   try {
-    const raw = window.localStorage.getItem(profilesKey(tenantId));
-    return raw ? JSON.parse(raw) : {};
+    const raw = window.localStorage.getItem(legacyProfilesKey(tenantId));
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? Object.values(parsed) : [];
   } catch {
-    return {};
+    return [];
   }
 }
 
-function persistProfiles(tenantId, profiles) {
-  try {
-    window.localStorage.setItem(profilesKey(tenantId), JSON.stringify(profiles));
-  } catch {
-    // Storage unavailable or full — the in-memory list still works for
-    // this session, it just won't survive a page reload.
-  }
-}
+// Server row → the snapshot shape the canvas uses, keyed by name below.
+const rowToSnapshot = (r) => ({
+  ...(r.layout ?? {}), name: r.name, id: r.id, savedAt: r.layout?.savedAt ?? r.updatedAt,
+});
 
 // A placed sensor doesn't store its own label/status — it only stores
 // *which* physical channel it represents, via this key. Everything else
@@ -250,6 +243,35 @@ export default function InteractiveMap({
       .catch(() => { /* offline: start empty; nothing is saved until a load succeeds */ });
     return () => { cancelled = true; };
   }, [tenantId]);
+
+  // Saved profiles: load the organization's list. A Designer's browser that
+  // still holds profiles from the localStorage era uploads any the server does
+  // not have, then forgets its local copy, so nothing saved before is lost and
+  // both sites end up with the same list.
+  const refreshProfiles = useCallback(async () => {
+    const rows = await fetchMapProfiles();
+    const next = {};
+    for (const r of Array.isArray(rows) ? rows : []) next[r.name] = rowToSnapshot(r);
+    setProfiles(next);
+    return next;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const have = await refreshProfiles();
+        if (cancelled || !canEdit) return;
+        const legacy = readLegacyProfiles(tenantId).filter((p) => p?.name && !have[p.name]);
+        for (const p of legacy) await saveMapProfile(p.name, p);
+        try { window.localStorage.removeItem(legacyProfilesKey(tenantId)); } catch { /* ignore */ }
+        if (legacy.length && !cancelled) await refreshProfiles();
+      } catch {
+        /* offline: the list stays as last loaded; the local copy is kept for next time */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [tenantId, canEdit, refreshProfiles]);
 
   // Persist placements (add, move, delete, clear, load profile) shortly after
   // they change. Only an editor saves, only after the initial load (so an empty
@@ -357,12 +379,12 @@ export default function InteractiveMap({
     return null;
   }
 
-  // Save / Load — export to a JSON file, or save a named profile in
-  // localStorage that can be reloaded later without a file dialog.
+  // Save / Load — export to a JSON file, or save a named profile to the
+  // organization's database that can be reloaded later without a file dialog.
   const fileInputRef       = useRef(null);
   const statusTimeoutRef   = useRef(null);
   const [profileName, setProfileName] = useState('');
-  const [profiles, setProfiles]       = useState(() => loadProfilesFromStorage(tenantId));
+  const [profiles, setProfiles]       = useState({});   // name → snapshot (from the server)
   const [statusMsg, setStatusMsg]     = useState(null); // { text, error }
 
   // ── Measure canvas ──────────────────────────────────────────────────────
@@ -601,7 +623,7 @@ export default function InteractiveMap({
   }
 
   // The full, human-readable shape of a saved map — used for both the
-  // downloadable .json file and the localStorage profiles, so the two
+  // downloadable .json file and the saved profiles, so the two
   // stay perfectly interchangeable (export a profile, or save an
   // imported file as a profile). `createdBy` is an addition beyond the
   // thesis's documented LAYOUTS columns (layout_id/tenant_id/layout_name/
@@ -674,20 +696,21 @@ export default function InteractiveMap({
     reader.readAsText(file);
   }
 
-  // Save the current canvas as a named profile in localStorage (Designer-
-  // only — this is what becomes the organization's "published" layout
-  // that Operators can browse and load read-only).
-  function saveProfile() {
+  // Save the current canvas as a named profile for the organization (Designer-
+  // only — this is the "published" layout that Operators can browse and load
+  // read-only, on the cloud site and the on-site dashboard alike).
+  async function saveProfile() {
     if (!canEdit) return;
     const name = profileName.trim();
     if (!name) { flashStatus('Enter a profile name first.', true); return; }
     const snapshot = buildSnapshot(name);
-    setProfiles(prev => {
-      const next = { ...prev, [name]: snapshot };
-      persistProfiles(tenantId, next);
-      return next;
-    });
-    flashStatus(`Profile "${name}" saved.`);
+    try {
+      await saveMapProfile(name, snapshot);
+      await refreshProfiles();
+      flashStatus(`Profile "${name}" saved.`);
+    } catch (e) {
+      flashStatus(`Couldn't save "${name}": ${e.message}`, true);
+    }
   }
 
   // Loads a saved profile onto the canvas. Used by both roles — Designers
@@ -702,15 +725,17 @@ export default function InteractiveMap({
     flashStatus(`Loaded "${name}".`);
   }
 
-  function deleteProfile(name) {
+  async function deleteProfile(name) {
     if (!canEdit) return;
-    setProfiles(prev => {
-      const next = { ...prev };
-      delete next[name];
-      persistProfiles(tenantId, next);
-      return next;
-    });
-    flashStatus(`Deleted profile "${name}".`);
+    const id = profiles[name]?.id;
+    if (!id) return;
+    try {
+      await deleteMapProfile(id);
+      await refreshProfiles();
+      flashStatus(`Deleted profile "${name}".`);
+    } catch (e) {
+      flashStatus(`Couldn't delete "${name}": ${e.message}`, true);
+    }
   }
 
   // ── Render ────────────────────────────────────────────────────────────────

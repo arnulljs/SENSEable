@@ -188,10 +188,8 @@ const IconChevron = ({ open }) => (
   </svg>
 );
 
-// `devices` arrives as a prop now — already filtered down to the signed-in
-// user's organization by App.jsx — but falls back to the raw mockData
-// import so this component still works standalone (e.g. if it's ever
-// rendered outside the authenticated shell, or during local dev/testing).
+// `devices` arrives as a prop, already filtered down to the signed-in user's
+// organization by App.jsx. Absent → empty, never placeholder hardware.
 export default function DeviceOverview({
   devices: devicesProp,
   onSelectSensor,
