@@ -16,7 +16,6 @@ import SetPasswordPage from './pages/SetPasswordPage';
 import { useAuth } from './context/AuthContext';
 import { connectRealtime } from './realtime';
 import { computeSensorStatus } from './lib/sensorStatus';
-import { clampDuty } from './lib/actuation';
 import {
   fetchDevices, actuate, setTenant, setActor,
   renameDevice as apiRenameDevice,
@@ -605,8 +604,10 @@ export default function App() {
             ...a,
             mode,
             state,
-            duty: mode === 'pwm' ? clampDuty(out.duty) : a.duty,
+            // The server computes the corrected duty; until its answer the card
+            // shows the operator's level (levelPct) at this frequency.
             freq: mode === 'pwm' && out.freq != null ? out.freq : a.freq,
+            levelPct: mode === 'pwm' ? out.level : null,
             dur,
             lastAck: 'pending',
             lastAckMsg: null,
@@ -623,11 +624,22 @@ export default function App() {
       actuatorId,
       mode,
       state,
-      duty: mode === 'pwm' ? clampDuty(out.duty) : undefined,
-      freq: out.freq,
+      level: mode === 'pwm' ? out.level : undefined,
+      freq: mode === 'pwm' ? out.freq : undefined,
       dur,
     }).then(
-      (res) => res?.envelope ?? null,
+      (res) => {
+        const env = res?.envelope ?? null;
+        // Reflect the duty the server actually sent, so the card's level check
+        // (lib/actuation currentLevel) agrees before the next poll.
+        if (env?.mode === 'pwm') {
+          setAllDevicesState(prev => prev.map(d => (d.id !== deviceId ? d : {
+            ...d,
+            actuators: (d.actuators || []).map(a => (a.id === actuatorId ? { ...a, duty: env.duty, freq: env.freq } : a)),
+          })));
+        }
+        return env;
+      },
       (e) => {
         setAllDevicesState(prev => prev.map(d => (d.id !== deviceId ? d : {
           ...d,

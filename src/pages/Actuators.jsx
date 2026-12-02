@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
-import { macSuffixOf } from '../api';
-import { clampDuty, dutyPct, clampFreq } from '../lib/actuation';
+import { macSuffixOf, fetchSettings } from '../api';
+import {
+  PWM_PRESETS, PWM_DEFAULT_FREQ, floorDisplay, topDisplay, currentLevel, fmtPct, parseFreq,
+} from '../lib/actuation';
 import EditableName from '../components/EditableName';
 import ActuationHistory from '../components/ActuationHistory';
 
@@ -53,7 +55,27 @@ function seg(active, activeBg = 'var(--blue)', activeFg = '#fff') {
   };
 }
 
-function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }) {
+// The staged form for an output, from what the output is doing now. PWM:
+// frequency (a tested preset, or Custom) and OUTPUT LEVEL in percent at the
+// load. A running PWM output keeps its reported frequency; otherwise 100 Hz
+// (guide 4.3). The level starts at what the output delivers, never below the
+// floor for that frequency.
+function draftFrom(a, delayUs) {
+  const running = a.mode === 'pwm' && a.state === 1 && a.freq != null;
+  const freq = running ? a.freq : PWM_DEFAULT_FREQ;
+  const now = currentLevel(a, delayUs);
+  let level = running && now != null && now > 0 ? now : (a.levelPct > 0 ? a.levelPct : 50);
+  if (delayUs != null) level = Math.min(100, Math.max(floorDisplay(freq, delayUs), level));
+  return {
+    mode: a.mode,
+    freqChoice: PWM_PRESETS.includes(freq) ? String(freq) : 'custom',
+    customFreq: String(freq),
+    level: Math.round(level * 10) / 10,
+    durSec: a.dur ? a.dur / 1000 : 0,
+  };
+}
+
+function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, delayUs = null }) {
   const a = actuator;
   const isOn = a.state === 1;
 
@@ -73,20 +95,18 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
   // says to. That matches how the hardware is actually used — set the duty and
   // the duration, THEN start the pump — and it makes the packet the operator
   // reviews the packet that gets sent.
-  const [draft, setDraft] = useState({
-    mode: a.mode,
-    duty: a.duty,
-    freq: a.freq ?? 1000,       // PWM frequency (Hz); 1000 is the node's reboot default
-    durSec: a.dur ? a.dur / 1000 : 0,
-  });
+  const [draft, setDraft] = useState(() => draftFrom(a, delayUs));
+  const [note, setNote] = useState('');
 
   // Re-sync when the device reports something we didn't stage — an ack landing,
-  // or another operator commanding the same output. Previous-prop pattern, so
-  // no effect and no cascading render.
-  const [prevCommitted, setPrevCommitted] = useState({ mode: a.mode, duty: a.duty, dur: a.dur, freq: a.freq });
-  if (prevCommitted.mode !== a.mode || prevCommitted.duty !== a.duty || prevCommitted.dur !== a.dur || prevCommitted.freq !== a.freq) {
-    setPrevCommitted({ mode: a.mode, duty: a.duty, dur: a.dur, freq: a.freq });
-    setDraft({ mode: a.mode, duty: a.duty, freq: a.freq ?? 1000, durSec: a.dur ? a.dur / 1000 : 0 });
+  // or another operator commanding the same output — or when the driver delay
+  // arrives. Previous-prop pattern, so no effect and no cascading render.
+  const committedKey = [a.mode, a.state, a.duty, a.dur, a.freq, a.levelPct, delayUs].join('|');
+  const [prevCommitted, setPrevCommitted] = useState(committedKey);
+  if (prevCommitted !== committedKey) {
+    setPrevCommitted(committedKey);
+    setDraft(draftFrom(a, delayUs));
+    setNote('');
   }
 
   const [showCmd, setShowCmd] = useState(false);
@@ -123,12 +143,33 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
   }, [inFlight, a.updatedAt, LOCK_MS]);
 
   const isPwm = draft.mode === 'pwm';
+  const freq = draft.freqChoice === 'custom' ? parseFreq(draft.customFreq) : Number(draft.freqChoice);
+  const ready = delayUs != null && freq != null;           // PWM can be computed and sent
+  const floor = ready ? floorDisplay(freq, delayUs) : null;
+  const top = ready ? topDisplay(freq, delayUs) : null;
+  const nowLevel = currentLevel(a, delayUs);
+
+  // A new frequency can put the staged level below its floor: raise it to the
+  // floor and say so (guide 4.5). Frequency and level are always sent together.
+  function setFrequency(patch) {
+    const next = { ...draft, ...patch };
+    const f = next.freqChoice === 'custom' ? parseFreq(next.customFreq) : Number(next.freqChoice);
+    if (f != null && delayUs != null && next.level < floorDisplay(f, delayUs)) {
+      next.level = floorDisplay(f, delayUs);
+      setNote(`Output level raised to ${next.level.toFixed(1)}%, the minimum at ${f} Hz.`);
+    } else {
+      setNote('');
+    }
+    setDraft(next);
+  }
+  const setLevel = (v) => setDraft((d) => ({
+    ...d, level: Math.min(100, Math.max(floor ?? 0, Math.round(Number(v) * 10) / 10 || 0)),
+  }));
 
   // Is there anything staged that the device hasn't been told about?
   const dirty =
     draft.mode !== a.mode ||
-    (draft.mode === 'pwm' && draft.duty !== a.duty) ||
-    (draft.mode === 'pwm' && clampFreq(draft.freq) !== (a.freq ?? 1000)) ||
+    (isPwm && (freq !== a.freq || nowLevel == null || Math.abs(draft.level - nowLevel) >= 0.05)) ||
     Math.round(draft.durSec * 1000) !== a.dur;
 
   // UNITS: the wire protocol carries `dur` in MILLISECONDS — the firmware does
@@ -150,13 +191,18 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
     // became the only way to turn something off.
     // Resolves to the envelope the server published (null if not sent); that
     // is what "View command" shows, so it always matches the wire.
+    //
+    // PWM sends the output LEVEL (percent at the load) and ALWAYS the frequency:
+    // the server corrects the duty for that frequency, and the node resets to
+    // 1000 Hz on reboot, so nothing may rely on a remembered one. A stop is
+    // level 0 at whatever frequency is valid (no switching, so no correction).
     setLastPacket(null);
+    const stopFreq = freq ?? a.freq ?? PWM_DEFAULT_FREQ;
     Promise.resolve(onCommand(device.id, a.id, {
       mode: draft.mode,
       state,
-      duty: draft.mode === 'pwm' ? (stopping ? 0 : clampDuty(draft.duty)) : undefined,
-      // Only on a PWM start — a stop is just duty 0, and the node keeps its freq.
-      freq: draft.mode === 'pwm' && !stopping ? clampFreq(draft.freq) : undefined,
+      level: isPwm ? (stopping ? 0 : draft.level) : undefined,
+      freq: isPwm ? (stopping ? stopFreq : freq) : undefined,
       dur: stopping ? 0 : Math.round(Math.max(0, Number(draft.durSec) || 0) * 1000),
     })).then((envelope) => { if (envelope) setLastPacket(envelope); });
   }
@@ -175,7 +221,7 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
           />
         </span>
         <span style={{ marginLeft: 'auto', fontSize: 11, fontWeight: 600, color: isOn ? 'var(--green-text)' : 'var(--text-3)' }}>
-          {isOn ? (a.mode === 'pwm' ? `ON · ${dutyPct(a.duty)}%` : 'ON') : 'OFF'}
+          {isOn ? (a.mode === 'pwm' ? `ON · ${fmtPct(nowLevel)}%${a.freq ? ` · ${a.freq} Hz` : ''}` : 'ON') : 'OFF'}
         </span>
       </div>
 
@@ -191,39 +237,75 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
         <button style={seg(!isPwm)} onClick={() => setDraft(d => ({ ...d, mode: 'bin' }))}>Binary</button>
       </div>
 
-      {/* Duty cycle — PWM only. Staged; omitted from the command in binary mode. */}
-      {isPwm && (
-        <div style={{ marginBottom: 10 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-2)', marginBottom: 4 }}>
-            <span>Duty cycle (8-bit)</span>
-            <strong style={{ color: 'var(--blue)', fontFamily: 'var(--font-mono)' }}>
-              {draft.duty} · ≈{dutyPct(draft.duty)}%
-            </strong>
-          </div>
-          <input
-            type="range" min={0} max={255} value={draft.duty}
-            onChange={e => setDraft(d => ({ ...d, duty: clampDuty(e.target.value) }))}
-            style={{ width: '100%', accentColor: 'var(--blue)', cursor: 'pointer' }}
-          />
-        </div>
+      {/* PWM: frequency first (it sets the reachable range), then the output
+          level in percent at the load. Hidden in binary mode (guide 4.7). */}
+      {isPwm && delayUs == null && (
+        <div style={{ fontSize: 12, color: 'var(--text-3)', marginBottom: 10 }}>Loading output ranges…</div>
       )}
+      {isPwm && delayUs != null && (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <label htmlFor={`freq-${device.id}-${a.id}`} style={{ fontSize: 12, color: 'var(--text-2)', width: 48 }}>Freq</label>
+            <select
+              id={`freq-${device.id}-${a.id}`} className="input-field" value={draft.freqChoice}
+              onChange={e => setFrequency({ freqChoice: e.target.value })}
+              style={{ padding: '4px 8px', fontSize: 12 }}
+            >
+              {PWM_PRESETS.map(f => <option key={f} value={String(f)}>{f} Hz</option>)}
+              <option value="custom">Custom…</option>
+            </select>
+            {draft.freqChoice === 'custom' && (
+              <input
+                className="input-field" type="number" min={10} max={1000} step={1} aria-label="Custom frequency in Hz"
+                value={draft.customFreq}
+                onChange={e => setFrequency({ customFreq: e.target.value })}
+                style={{ width: 80, padding: '4px 8px', fontSize: 12 }}
+              />
+            )}
+          </div>
+          <div style={{ fontSize: 11.5, color: freq == null ? 'var(--red-text, #B91C1C)' : 'var(--text-3)', margin: '0 0 10px 56px' }}>
+            {freq == null
+              ? 'Frequency must be a whole number between 10 and 1000 Hz'
+              : `output range ${floor.toFixed(1)}–100 %${a.freq != null && a.freq !== freq ? ` · node now at ${a.freq} Hz` : ''}`}
+          </div>
 
-      {/* PWM frequency (Hz), whole number 10–1000. Staged; omitted in binary
-          mode and on stop. Default 1000; "now" is the node's reported value. */}
-      {isPwm && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-          <span style={{ fontSize: 12, color: 'var(--text-2)', width: 48 }}>Freq</span>
-          <input
-            className="input-field" type="number" min={10} max={1000} step={1}
-            value={draft.freq}
-            onChange={e => setDraft(d => ({ ...d, freq: e.target.value }))}
-            onBlur={e => setDraft(d => ({ ...d, freq: clampFreq(e.target.value) }))}
-            style={{ width: 90, padding: '4px 8px', fontSize: 12 }}
-          />
-          <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-            Hz (10–1000){a.freq != null ? ` · now ${a.freq}` : ''}
-          </span>
-        </div>
+          {ready && (
+            <div style={{ marginBottom: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-2)', marginBottom: 4 }}>
+                <label htmlFor={`lvl-${device.id}-${a.id}`}>Output level</label>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <input
+                    className="input-field" type="number" min={floor} max={100} step={0.1} aria-label="Output level in percent"
+                    value={draft.level}
+                    onChange={e => setDraft(d => ({ ...d, level: e.target.value }))}
+                    onBlur={e => setLevel(e.target.value)}
+                    style={{ width: 70, padding: '2px 6px', fontSize: 12, fontFamily: 'var(--font-mono)', textAlign: 'right' }}
+                  />
+                  <strong style={{ color: 'var(--blue)' }}>%</strong>
+                </span>
+              </div>
+              <input
+                id={`lvl-${device.id}-${a.id}`} type="range" min={floor} max={100} step={0.1}
+                value={Number(draft.level) || floor}
+                onChange={e => setLevel(e.target.value)}
+                style={{ width: '100%', accentColor: 'var(--blue)', cursor: 'pointer' }}
+              />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-3)' }}>
+                <span>min {floor.toFixed(1)} %</span><span>max 100 %</span>
+              </div>
+              {note && <div style={{ fontSize: 11.5, color: 'var(--amber-text, #92400E)', marginTop: 4 }}>{note}</div>}
+              {Number(draft.level) > top && Number(draft.level) < 100 && (
+                <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 4 }}>
+                  Above {top.toFixed(1)}% the output is close to fully on; accuracy is reduced.
+                </div>
+              )}
+              <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 6, lineHeight: 1.45 }}>
+                Output level is the power delivered to the load. The platform adjusts the signal sent to the
+                node to compensate for the driver module&rsquo;s switching delay.
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       {/* Auto-off window, in seconds. 0 = hold until the next command. */}
@@ -248,9 +330,9 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
         <button
           style={{
             ...seg(true, 'var(--green)', '#fff'), flex: 1, padding: '7px 0', fontWeight: 700,
-            ...(inFlight ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+            ...(inFlight || (isPwm && !ready) ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
           }}
-          disabled={inFlight}
+          disabled={inFlight || (isPwm && !ready)}
           onClick={() => send(1)}
           title={inFlight ? 'A command is in progress on this output — wait for it to finish' : undefined}
         >
@@ -318,6 +400,17 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename }
 
 export default function Actuators({ devices: devicesProp, onCommandActuator, canEdit = false, onRenameActuator, orgName }) {
   const [tab, setTab] = useState('control');
+  // The driver delay for the PWM correction (settings table). Until it loads,
+  // PWM controls show "Loading" and Start stays disabled for PWM.
+  const [delayUs, setDelayUs] = useState(null);
+  const [settingsErr, setSettingsErr] = useState('');
+  useEffect(() => {
+    let alive = true;
+    fetchSettings()
+      .then((s) => { if (alive) { setDelayUs(s?.driverDelayUs ?? null); setSettingsErr(s?.driverDelayUs == null ? 'The PWM driver delay is not set on the server.' : ''); } })
+      .catch((e) => { if (alive) setSettingsErr(`Could not load PWM settings (${e.message}). PWM commands are unavailable until this loads.`); });
+    return () => { alive = false; };
+  }, []);
   // No handler (rendered outside App) → controls do nothing rather than
   // pretending to send.
   const devices = devicesProp ?? EMPTY;
@@ -349,10 +442,11 @@ export default function Actuators({ devices: devicesProp, onCommandActuator, can
       <div className="page-body">
         <p style={{ fontSize: 13, color: 'var(--text-2)', margin: '0 0 20px', maxWidth: 680 }}>
           Manual control for actuator-enabled nodes. Each output runs as a plain
-          on/off (<strong>Binary</strong>) load or a variable <strong>PWM</strong> output
-          with an 8-bit (0–255) duty cycle. Commands are addressed per node — actuators are
+          on/off (<strong>Binary</strong>) load or a variable <strong>PWM</strong> output,
+          set as a percentage of power at the load. Commands are addressed per node — actuators are
           wired to the ESP32 mainboard, independent of the I²C sensing modules.
         </p>
+        {settingsErr && <div className="auth-error" style={{ margin: '0 0 16px' }}>{settingsErr}</div>}
 
         {devices.length === 0 ? (
           <div className="cal-card" style={{ textAlign: 'center', padding: 32, color: 'var(--text-3)', fontSize: 13 }}>
@@ -391,7 +485,7 @@ export default function Actuators({ devices: devicesProp, onCommandActuator, can
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 14 }}>
                   {device.actuators.map(act => (
-                    <ActuatorCard key={act.id} device={device} actuator={act} onCommand={command} canEdit={canEdit} onRename={onRenameActuator} />
+                    <ActuatorCard key={act.id} device={device} actuator={act} onCommand={command} canEdit={canEdit} onRename={onRenameActuator} delayUs={delayUs} />
                   ))}
                 </div>
               )}

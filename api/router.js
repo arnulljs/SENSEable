@@ -16,6 +16,7 @@ import {
   readDevices, readNotifications, readMapSensors, readFormulas, readReadings, readActuations,
   readSensorProfiles, readCommands,
   readMapProfiles,
+  readSettings,
 } from './_read.js';
 import {
   writeHandler, markAllNotificationsRead, markNotificationRead,
@@ -35,6 +36,7 @@ const READS = {
   'notifications':       [readNotifications,      5],
   'map-sensors':         [readMapSensors,        10],
   'map-profiles':        [readMapProfiles,       10],
+  'settings':            [readSettings,          30],
   // One port's readings over a time range, for "Export data" on the sensor page.
   'readings':            [(c, { tenantSlug, req }) => readReadings(c, { tenantSlug, ...req.query }), 0],
   'actuations':          [(c, { req }) => readActuations(c, req.query), 0],

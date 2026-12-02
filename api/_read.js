@@ -298,7 +298,7 @@ async function attachActuators(client, byDevice, tenantSlug) {
   const params = tenantSlug ? [tenantSlug] : [];
   const { rows } = await client.query(`
     SELECT a.actuator_code, a.name, a.port, a.channel, a.gpio, a.mode,
-           a.state, a.duty, a.dur, a.freq, a.last_ack, a.last_ack_msg, a.updated_at,
+           a.state, a.duty, a.dur, a.freq, a.level_pct, a.last_ack, a.last_ack_msg, a.updated_at,
            d.node_id, t.slug
     FROM actuators a
     JOIN devices d ON d.device_id = a.device_id
@@ -313,6 +313,7 @@ async function attachActuators(client, byDevice, tenantSlug) {
       id: a.actuator_code, name: a.name, port: a.port,
       channel: a.channel, gpio: a.gpio, mode: a.mode,
       state: a.state, duty: a.duty, dur: a.dur, freq: a.freq,
+      levelPct: a.level_pct == null ? null : Number(a.level_pct),
       lastAck: a.last_ack, lastAckMsg: a.last_ack_msg,
       updatedAt: new Date(a.updated_at).getTime(),
     });
@@ -401,6 +402,16 @@ export async function readMapProfiles(client, { tenantSlug = null } = {}) {
     id: r.map_profile_id, tenantId: r.slug, name: r.name, layout: r.layout,
     updatedAt: new Date(r.updated_at).toISOString(),
   }));
+}
+
+// Global settings (migration 032). driverDelayUs is the driver module's
+// turn-off delay used by the PWM duty correction; the dashboard needs it to
+// show each frequency's output range, and the command path to correct duty.
+export async function readSettings(client) {
+  const { rows } = await client.query(
+    "SELECT value #>> '{}' AS v FROM settings WHERE key = 'driver_delay_us'");
+  const d = rows.length ? Number(rows[0].v) : NaN;
+  return { driverDelayUs: Number.isFinite(d) ? d : null };
 }
 // ═══ MIRROR END config-reads ═══
 
@@ -524,7 +535,12 @@ export async function readActuations(client, { device, port, since, until, limit
   }
 
   const { rows } = await client.query(
-    'SELECT * FROM actuation_history($1, $2, $3, $4, $5)',
+    // level_pct (what the operator asked for) and the frequency sent come from
+    // the command row itself (migration 032), next to the derived history.
+    `SELECT h.*, c.level_pct, (c.payload->>'freq')::smallint AS freq
+       FROM actuation_history($1, $2, $3, $4, $5) h
+       JOIN commands c ON c.command_id = h.command_id
+      ORDER BY h.sent_at DESC, h.cid DESC`,
     [deviceId, portNo, from ? from.toISOString() : null, to ? to.toISOString() : null, lim]);
 
   return {
@@ -541,6 +557,8 @@ export async function readActuations(client, { device, port, since, until, limit
       state: r.state,
       duty: r.duty,                       // 0..255 (pwm)
       dutyPct: r.duty_pct,
+      levelPct: r.level_pct == null ? null : Number(r.level_pct),   // NULL before the correction (2026-12-02)
+      freq: r.freq,
       requestedMs: num(r.requested_ms),   // 0 = hold until the next command
       issuedBy: r.issued_by_name,
       issuedByRole: r.issued_by_role,

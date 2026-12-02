@@ -134,7 +134,7 @@ try {
     [act.rows[0].last_ack, act.rows[0].state, act.rows[0].mode], ['pending', 1, 'bin']);
 
   const pwmStop = await run(postCommand, { body: {
-    deviceId: DEV, action: 'actuate', actuatorId: 'out5', mode: 'pwm', state: 0, duty: 0, dur: 0 } });
+    deviceId: DEV, action: 'actuate', actuatorId: 'out5', mode: 'pwm', state: 0, level: 0, freq: 100, dur: 0 } });
   is('PWM stop carries duty 0 and the state:0 STOP guard',
     [pwmStop.envelope.port, pwmStop.envelope.duty, pwmStop.envelope.state], [5, 0, 0]);
 

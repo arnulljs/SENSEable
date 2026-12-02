@@ -13,7 +13,13 @@ export function fmtDuration(ms) {
 
 export function fmtStrength(r) {
   if (r.kind === 'stop') return 'OFF';
-  if (r.mode === 'pwm') return `PWM ${r.dutyPct ?? '?'}% (${r.duty ?? '?'}/255)`;
+  if (r.mode === 'pwm') {
+    // Since the PWM correction (2026-12-02) the operator sets the level at the
+    // load; the count sent differs from it by design. Older rows were sent
+    // uncorrected and only have the raw count.
+    if (r.levelPct != null) return `PWM ${r.levelPct}%${r.freq ? ` @ ${r.freq} Hz` : ''} (sent ${r.duty ?? '?'}/255)`;
+    return `PWM ${r.duty ?? '?'}/255 (uncorrected)`;
+  }
   return 'ON (binary)';
 }
 
@@ -21,7 +27,8 @@ export function fmtStrength(r) {
 export const CSV_COLUMNS = [
   ['sentAt', 'Sent'], ['nodeId', 'Node'], ['deviceName', 'Device'], ['output', 'Output'],
   ['actuatorName', 'Actuator'], ['kind', 'Action'], ['mode', 'Mode'], ['state', 'State'],
-  ['duty', 'Duty (0-255)'], ['dutyPct', 'Duty %'], ['requestedMs', 'Requested (ms, 0 = hold)'],
+  ['levelPct', 'Output level % (requested)'], ['freq', 'Frequency (Hz)'], ['duty', 'Duty sent (0-255)'],
+  ['requestedMs', 'Requested (ms, 0 = hold)'],
   ['ranMs', 'Ran (ms)'], ['ranSource', 'Ran measured by'], ['result', 'Result'], ['complete', 'Complete'],
   ['issuedBy', 'Issued by'], ['issuedByRole', 'Role'], ['issuedVia', 'Via'],
   ['deliveredAt', 'Delivered to broker'], ['startedAt', 'Output on (ack)'], ['endedAt', 'Output off (ack)'],

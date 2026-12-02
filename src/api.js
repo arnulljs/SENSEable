@@ -252,6 +252,8 @@ export const saveMapSensors = (list) => send('PUT', '/map-sensors', list);
 // Saved map layouts ("Save as Profile"), shared by the whole organization and
 // identical on both tiers. Saving under an existing name replaces it.
 export const fetchMapProfiles = () => get('/map-profiles');
+// Global settings: { driverDelayUs } for the PWM output ranges.
+export const fetchSettings = () => get('/settings');
 export const saveMapProfile = (name, layout) => send('PUT', '/map-profiles', { name, layout });
 export const deleteMapProfile = (id) => send('DELETE', `/map-profiles/${encodeURIComponent(id)}`);
 
@@ -330,8 +332,10 @@ const sendCommand = (deviceId, action, params = {}) =>
 
 // Actuate an output. Target by actuatorId (preferred) or a raw port (1..6 /
 // "OUT3"). mode 'bin' -> pass state 0|1; mode 'pwm' -> pass duty 0..255.
-export const actuate = (deviceId, { actuatorId, port, mode, state, duty, dur = 0, freq }) =>
-  sendCommand(deviceId, 'actuate', { actuatorId, port, mode, state, duty, dur, freq });
+// PWM takes `level`: percent of output at the load. The server corrects it for
+// the driver delay and sends the 0-255 count; `freq` is required with it.
+export const actuate = (deviceId, { actuatorId, port, mode, state, level, dur = 0, freq }) =>
+  sendCommand(deviceId, 'actuate', { actuatorId, port, mode, state, level, dur, freq });
 
 // Telemetry interval, 5 s – 1 h. The node ACKs, then republishes disco; the
 // dashboard shows device.tlmIntervalMs (from disco), never the value sent.

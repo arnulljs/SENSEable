@@ -16,7 +16,8 @@ test('fmtDuration', () => {
 
 test('fmtStrength', () => {
   assert.equal(fmtStrength({ kind: 'stop', mode: 'pwm', duty: 0 }), 'OFF');
-  assert.equal(fmtStrength({ kind: 'start', mode: 'pwm', duty: 191, dutyPct: 75 }), 'PWM 75% (191/255)');
+  assert.equal(fmtStrength({ kind: 'start', mode: 'pwm', duty: 120, levelPct: 50, freq: 100 }), 'PWM 50% @ 100 Hz (sent 120/255)');
+  assert.equal(fmtStrength({ kind: 'start', mode: 'pwm', duty: 191, dutyPct: 75 }), 'PWM 191/255 (uncorrected)');
   assert.equal(fmtStrength({ kind: 'start', mode: 'bin', state: 1 }), 'ON (binary)');
 });
 

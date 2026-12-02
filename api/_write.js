@@ -31,7 +31,7 @@
 import { withTenantScope, callerMember } from './_db.js';
 import { buildCommand, parsePortNumber, cmdTopic } from './_commands.js';
 import { publishOnce } from './_mqtt.js';
-import { staleWindowMs } from './_read.js';
+import { staleWindowMs, readSettings } from './_read.js';
 
 const bad = (status, message) => Object.assign(new Error(message), { status });
 
@@ -434,24 +434,30 @@ export async function queueCommand(client, { deviceId, action, params = {}, issu
       WHERE d.node_id = $1`, [nodeIdOf(deviceId)]);
   if (!rows.length) throw bad(404, `unknown device '${deviceId}'`);
 
+  // A PWM actuate is built from the operator's level and the driver delay
+  // (PWM duty correction). The delay always comes from the settings table,
+  // never from the request.
+  const pwm = action === 'actuate' && String(params.mode ?? '').toLowerCase() === 'pwm';
+  const built = pwm ? { ...params, driverDelayUs: (await readSettings(client)).driverDelayUs } : params;
   let envelope;
   try {
-    envelope = buildCommand(action, { tid: rows[0].mqtt_tid, nid: nodeIdOf(deviceId) }, params);
+    envelope = buildCommand(action, { tid: rows[0].mqtt_tid, nid: nodeIdOf(deviceId) }, built);
   } catch (e) {
     throw bad(400, e.message);
   }
+  const levelPct = pwm ? Number(params.level) : null;
 
   await client.query(
     `INSERT INTO commands (tenant_id, device_id, cid, action, mode, port, payload, status,
-                           issued_by_name, issued_by_role, issued_via)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10)`,
+                           issued_by_name, issued_by_role, issued_via, level_pct)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$10,$11)`,
     [rows[0].tenant_id, rows[0].device_id, envelope.cid, action,
      envelope.mode ?? null, envelope.port ?? null, JSON.stringify(envelope),
      // Who sent it (actuation history, API migration 029). From the verified
      // session, never from the request body.
      issuer.name ? String(issuer.name).slice(0, 120) : null,
      issuer.role ? String(issuer.role).slice(0, 40) : null,
-     issuer.via ?? 'cloud']);
+     issuer.via ?? 'cloud', levelPct]);
 
   // Cloud-first delivery: put it on the cloud broker NOW, from here. The row is
   // the record and the fallback; publishing is the delivery. Only a broker
@@ -487,14 +493,14 @@ export async function queueCommand(client, { deviceId, action, params = {}, issu
 
   // published:false means "accepted, delivery pending" — the bridge will send
   // it. The dashboard already renders that state.
-  return { cid: envelope.cid, published, action, queued: true, envelope };
+  return { cid: envelope.cid, published, action, queued: true, envelope, levelPct };
 }
 
 // Branch fields a caller may supply. Everything else in the body — notably
 // t, v, tid, nid, cid, ts — is dropped, so the envelope's identity and
 // addressing always come from the server. buildCommand spreads params over its
 // context, so passing the raw body would let a caller overwrite them.
-const COMMAND_FIELDS = ['port', 'mode', 'state', 'duty', 'dur', 'freq', 'busId', 'chip', 'ch', 'ms'];
+const COMMAND_FIELDS = ['port', 'mode', 'state', 'duty', 'level', 'dur', 'freq', 'busId', 'chip', 'ch', 'ms'];
 const pickParams = (body) =>
   Object.fromEntries(COMMAND_FIELDS.filter((k) => body[k] != null).map((k) => [k, body[k]]));
 
@@ -539,6 +545,9 @@ export const postCommand = async (client, { body, caller }) => {
               duty = CASE WHEN $3::actuator_mode = 'pwm' THEN $5 ELSE a.duty END,
               -- keep the current freq unless this PWM command set a new one
               freq = CASE WHEN $3::actuator_mode = 'pwm' AND $7::smallint IS NOT NULL THEN $7::smallint ELSE a.freq END,
+              -- the level the operator asked for; the card shows it while the
+              -- node's reported duty still matches it
+              level_pct = CASE WHEN $3::actuator_mode = 'pwm' THEN $8::numeric ELSE NULL END,
               dur = $6,
               last_ack = 'pending',
               last_ack_msg = NULL,          -- a fresh command clears the old ack text
@@ -547,7 +556,7 @@ export const postCommand = async (client, { body, caller }) => {
         WHERE d.device_id = a.device_id AND d.node_id = $1 AND a.actuator_code = $2`,
       [nodeIdOf(deviceId), actuatorCode, e.mode,
        e.mode === 'bin' ? e.state : (e.duty > 0 && e.state !== 0 ? 1 : 0),
-       e.duty ?? null, e.dur, e.freq ?? null]);
+       e.duty ?? null, e.dur, e.freq ?? null, result.levelPct ?? null]);
   }
   return { ok: true, ...result };
 };
