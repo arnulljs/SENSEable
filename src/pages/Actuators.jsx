@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { macSuffixOf, fetchSettings } from '../api';
+import { macSuffixOf, fetchSettings, isCloudTier } from '../api';
 import {
-  PWM_PRESETS, PWM_DEFAULT_FREQ, floorDisplay, topDisplay, currentLevel, fmtPct, parseFreq,
+  PWM_PRESETS, PWM_DEFAULT_FREQ, floorDisplay, topDisplay, currentLevel, levelFromReport, fmtPct, parseFreq,
 } from '../lib/actuation';
 import EditableName from '../components/EditableName';
 import ActuationHistory from '../components/ActuationHistory';
@@ -113,34 +113,38 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
   const [lastPacket, setLastPacket] = useState(null);
 
   // ── Cross-operator actuation lockout ───────────────────────────────────────
-  // A command is IN FLIGHT from the instant it's issued (lastAck 'pending',
-  // set optimistically by the backend) until the node acks a TERMINAL state
-  // (completed / stopped / success / failed / error). While it is, every
-  // operator's Start on this output is greyed, so two people can't fire
-  // conflicting signals at the same actuator at the same moment. Stop is never
-  // locked — cutting an output must never be blocked.
+  // Start is locked while a command is still 'pending' — sent, with no answer
+  // from the node yet — for at most LOCK_MS, so two operators can't fire
+  // conflicting commands at one output in the same moment. Stop is never
+  // locked: cutting an output must never be blocked.
   //
-  // The edge backend broadcasts the 'pending' state the moment the command is
-  // logged, so the OTHER dashboard greys within one WebSocket frame (or one
-  // poll on the read-only cloud view). An ack change re-renders and releases
-  // it. The timer below is the only other release path: if an ack is lost, the
-  // lock would otherwise sit until unrelated traffic re-renders the card, so a
-  // fixed window frees it on its own.
+  // Only 'pending' counts. Once the node answers 'started' the command has
+  // landed (a run with no auto-off never sends anything after 'started'), so
+  // the lock ends there, and a late 'started' can never restart it. The window
+  // runs from when the command was written (updatedAt: the click, for this
+  // browser's own commands).
+  //
+  // On the cloud site the node's answer can take up to about a minute (the
+  // bridge collects acks once a minute), so after the window Start unlocks and
+  // the card says the command was sent and is awaiting confirmation.
   const LOCK_MS = Number(import.meta.env?.VITE_ACTUATOR_LOCK_MS ?? 10_000);
-  const inFlight = (a.lastAck === 'pending' || a.lastAck === 'started')
-    && Date.now() - a.updatedAt < LOCK_MS;
+  const lockFrom = a.updatedAt;
+  const pending = a.lastAck === 'pending';
+  const age = Date.now() - lockFrom;
+  const inFlight = pending && age < LOCK_MS;
+  // Sent, no answer yet, Start unlocked. After 2 minutes the node is likely
+  // offline; the 'pending' badge alone says so, without promising an answer.
+  const awaiting = pending && !inFlight && age < 120_000;
 
   // ponytail: fixed-window lock, no server-side mutex. Two operators who click
-  // within the same broadcast frame can both pass the guard; the last command
-  // the node receives wins, which for an idempotent on/off/duty output is
-  // harmless. Add a real per-output lock on the edge only if that ever matters.
+  // within the same poll can both pass the guard; the last command the node
+  // receives wins, which for an idempotent on/off/level output is harmless.
   const [, forceTick] = useState(0);
   useEffect(() => {
     if (!inFlight) return;
-    const t = setTimeout(() => forceTick((n) => n + 1),
-                         Math.max(0, LOCK_MS - (Date.now() - a.updatedAt)) + 50);
+    const t = setTimeout(() => forceTick((n) => n + 1), Math.max(0, LOCK_MS - (Date.now() - lockFrom)) + 50);
     return () => clearTimeout(t);
-  }, [inFlight, a.updatedAt, LOCK_MS]);
+  }, [inFlight, lockFrom, LOCK_MS]);
 
   const isPwm = draft.mode === 'pwm';
   const freq = draft.freqChoice === 'custom' ? parseFreq(draft.customFreq) : Number(draft.freqChoice);
@@ -148,6 +152,8 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
   const floor = ready ? floorDisplay(freq, delayUs) : null;
   const top = ready ? topDisplay(freq, delayUs) : null;
   const nowLevel = currentLevel(a, delayUs);
+  const delivered = delayUs != null && a.mode === 'pwm' ? levelFromReport(a.duty, a.freq ?? 1000, delayUs) : null;
+  const targetHeld = a.levelPct != null && nowLevel === a.levelPct;     // node runs exactly what was set
 
   // A new frequency can put the staged level below its floor: raise it to the
   // floor and say so (guide 4.5). Frequency and level are always sent together.
@@ -226,9 +232,22 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
       </div>
 
       {/* Output port (wire target) + hardware meta */}
-      <div className="channel-id" style={{ marginBottom: 12 }}>
+      <div className="channel-id" style={{ marginBottom: isOn && a.mode === 'pwm' && delivered != null ? 4 : 12 }}>
         {a.port} · {a.id} · GPIO {a.gpio}
       </div>
+
+      {/* What the load actually gets. The node takes whole counts (steps of
+          0.39 points), so the delivered level can differ slightly from the
+          target; when the node runs something other than the last setting
+          (e.g. a restart reset it to 1000 Hz), only the real level is shown. */}
+      {isOn && a.mode === 'pwm' && delivered != null && (
+        <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginBottom: 12, textAlign: 'center' }}
+             title={`The node reports duty ${a.duty}/255 at ${a.freq ?? 1000} Hz`}>
+          {targetHeld
+            ? `Target ${fmtPct(a.levelPct)}% · delivers ${fmtPct(delivered)}% at the load`
+            : `Delivering ${fmtPct(delivered)}% at the load (not the last setting)`}
+        </div>
+      )}
 
       {/* Mode: PWM vs Binary — staged, not sent */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
@@ -334,7 +353,7 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
           }}
           disabled={inFlight || (isPwm && !ready)}
           onClick={() => send(1)}
-          title={inFlight ? 'A command is in progress on this output — wait for it to finish' : undefined}
+          title={inFlight ? 'Sent — waiting for the node to confirm' : undefined}
         >
           {inFlight ? 'Sending…' : (isOn ? 'Apply / Restart' : 'Start')}
         </button>
@@ -346,7 +365,7 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
         </button>
       </div>
 
-      {dirty && !inFlight && (
+      {dirty && !inFlight && !awaiting && (
         <div style={{ fontSize: 11, color: 'var(--amber-text, #92400E)', marginBottom: 8 }}>
           Unsent changes — press Start to apply.
         </div>
@@ -354,7 +373,14 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
 
       {inFlight && (
         <div style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 8 }}>
-          A command is in progress on this output — Start is locked until it completes.
+          Sent — waiting for the node to confirm.
+        </div>
+      )}
+      {awaiting && (
+        <div style={{ fontSize: 11, color: 'var(--text-3)', marginBottom: 8 }}>
+          {isCloudTier
+            ? 'Sent. Waiting for the node\u2019s confirmation \u2014 on the cloud site this can take up to a minute.'
+            : 'Sent. Waiting for the node\u2019s confirmation.'}
         </div>
       )}
 
