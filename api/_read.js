@@ -298,11 +298,21 @@ async function attachActuators(client, byDevice, tenantSlug) {
   const params = tenantSlug ? [tenantSlug] : [];
   const { rows } = await client.query(`
     SELECT a.actuator_code, a.name, a.port, a.channel, a.gpio, a.mode,
-           a.state, a.duty, a.dur, a.freq, a.level_pct, a.last_ack, a.last_ack_msg, a.updated_at,
+           a.state, a.duty, a.dur, a.freq, lc.level_pct, a.last_ack, a.last_ack_msg, a.updated_at,
            d.node_id, t.slug
     FROM actuators a
     JOIN devices d ON d.device_id = a.device_id
     JOIN tenants t ON t.tenant_id = a.tenant_id
+    -- The level the operator asked for comes from the output's latest command
+    -- that wasn't refused, not from the actuator row: that row is rewritten by
+    -- acks, the node's own reports and the tier sync, any of which can carry an
+    -- older copy. Same query in senseable-api src/store.js (ACTUATOR_LEVEL_JOIN).
+    LEFT JOIN LATERAL (
+          SELECT c.level_pct FROM commands c
+          WHERE c.device_id = a.device_id AND c.action = 'actuate'
+            AND c.port = CASE WHEN a.port ~ '^OUT[1-8]$' THEN substring(a.port from 4)::smallint END
+            AND c.status NOT IN ('failed', 'error', 'expired', 'rejected')
+          ORDER BY c.created_at DESC LIMIT 1) lc ON true
     ${filter}
     ORDER BY a.port`, params);
 
