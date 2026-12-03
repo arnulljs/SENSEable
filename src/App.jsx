@@ -34,6 +34,7 @@ import {
   fetchNotifications,
   markNotificationRead as apiMarkNotificationRead,
   markAllNotificationsRead as apiMarkAllNotificationsRead,
+  updateNotifications as apiUpdateNotifications,
 } from './api';
 import './App.css';
 
@@ -328,6 +329,17 @@ export default function App() {
     if (isReadOnlyTier) return;
     setAllNotificationsState(prev => prev.map(n => ({ ...n, read: true })));
     try { await apiMarkAllNotificationsRead(); }
+    catch { pullNotifications(); }
+  }
+
+  // Selected notifications: mark read or delete. Same reconcile-on-failure rule.
+  async function updateNotificationsEntry(ids, action) {
+    if (isReadOnlyTier || !ids.length) return;
+    const set = new Set(ids);
+    setAllNotificationsState(prev => (action === 'delete'
+      ? prev.filter(n => !set.has(n.id))
+      : prev.map(n => (set.has(n.id) ? { ...n, read: true } : n))));
+    try { await apiUpdateNotifications(ids, action); }
     catch { pullNotifications(); }
   }
 
@@ -716,6 +728,7 @@ export default function App() {
             onMarkRead={markNotificationReadEntry}
             readOnly={isReadOnlyTier}
             onMarkAllRead={markAllNotificationsReadEntry}
+            onUpdate={updateNotificationsEntry}
           />
         );
       case 'calibration':

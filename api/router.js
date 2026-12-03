@@ -19,7 +19,7 @@ import {
   readSettings,
 } from './_read.js';
 import {
-  writeHandler, markAllNotificationsRead, markNotificationRead,
+  writeHandler, markAllNotificationsRead, markNotificationRead, updateNotifications,
   createFormula, deleteFormula, fitLinear, assignPortFormula, saveMapSensors,
   renameDevice, renameModule, renameActuator, setPortEnabled,
   updatePortConfig, createSensorProfile, deleteSensorProfile,
@@ -50,6 +50,7 @@ const READS = {
 const WRITES = [
   ['POST',   ['notifications', 'read-all'],            markAllNotificationsRead],
   ['POST',   ['notifications', ':id', 'read'],         markNotificationRead],
+  ['POST',   ['notifications', 'bulk'],                updateNotifications],
 
   ['POST',   ['formulas', 'fit'],                      fitLinear],
   ['POST',   ['formulas'],                             createFormula],

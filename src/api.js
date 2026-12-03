@@ -261,6 +261,8 @@ export const deleteMapProfile = (id) => send('DELETE', `/map-profiles/${encodeUR
 
 export const markAllNotificationsRead = () => send('POST', '/notifications/read-all');
 export const markNotificationRead = (id) => send('POST', `/notifications/${id}/read`);
+// action: 'read' | 'delete'
+export const updateNotifications = (ids, action) => send('POST', '/notifications/bulk', { ids, action });
 export const createFormula = (label, formula, calibration = null) =>
   send('POST', '/formulas', { label, formula, ...(calibration ? { calibration } : {}) });
 export const deleteFormula = (id) => send('DELETE', `/formulas/${id}`);

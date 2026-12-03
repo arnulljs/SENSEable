@@ -334,18 +334,19 @@ async function attachActuators(client, byDevice, tenantSlug) {
 // ═══ MIRROR BEGIN config-reads ═══ byte-identical copy in SENSEable-API src/config.js;
 // scripts/drift-check.mjs fails if the two differ. Edit both or neither.
 export async function readNotifications(client, { tenantSlug = null } = {}) {
-  const filter = tenantSlug ? 'WHERE t.slug = $1' : '';
+  const filter = tenantSlug ? 'AND t.slug = $1' : '';
   const params = tenantSlug ? [tenantSlug] : [];
   const { rows } = await client.query(`
     SELECT n.notification_id, n.type, n.title, n.message, n.is_read,
            n.created_at, t.slug
     FROM notifications n JOIN tenants t ON t.tenant_id = n.tenant_id
-    ${filter}
+    WHERE n.deleted_at IS NULL ${filter}
     ORDER BY n.created_at DESC`, params);
   return rows.map((n) => ({
     id: n.notification_id, tenantId: n.slug, type: n.type,
     title: n.title, message: n.message,
     time: fmtTs(new Date(n.created_at)), read: n.is_read,
+    createdAt: new Date(n.created_at).getTime(),   // for filtering and sorting
   }));
 }
 

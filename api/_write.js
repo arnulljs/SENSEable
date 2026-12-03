@@ -54,6 +54,25 @@ export const markNotificationRead = async (client, { id }) => {
   return { ok: true };
 };
 
+// Several notifications at once: { ids: [...], action: 'read' | 'delete' }.
+// Delete marks the row (deleted_at) rather than removing it, so the sync worker
+// can carry the deletion to the other tier; reads skip marked rows.
+export const updateNotifications = async (client, { body }) => {
+  const { ids, action } = body ?? {};
+  if (!Array.isArray(ids) || !ids.length || ids.length > 5000
+      || !ids.every((i) => Number.isSafeInteger(Number(i)) && Number(i) > 0)) {
+    throw bad(400, 'ids must be a list of notification ids');
+  }
+  const sql = action === 'read'
+    ? 'UPDATE notifications SET is_read = true WHERE notification_id = ANY($1::bigint[]) AND NOT is_read'
+    : action === 'delete'
+      ? 'UPDATE notifications SET deleted_at = now(), is_read = true WHERE notification_id = ANY($1::bigint[]) AND deleted_at IS NULL'
+      : null;
+  if (!sql) throw bad(400, "action must be 'read' or 'delete'");
+  const { rowCount } = await client.query(sql, [ids.map(Number)]);
+  return { ok: true, changed: rowCount };
+};
+
 // ── Calibration formulas ────────────────────────────────────────────────────
 
 // How the formula was obtained (API migration 021). Only known fields are kept,
