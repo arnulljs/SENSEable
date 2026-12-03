@@ -17,12 +17,25 @@ export const PWM_DEFAULT_FREQ = 100;
 
 export const pwmOffsetPct = (freq, delayUs) => delayUs * freq / 10000;
 export const pwmFloorPct = (freq, delayUs) => pwmOffsetPct(freq, delayUs) + DUTY_STEP_PCT;
-export const pwmTopPct = (freq, delayUs) => 100 - pwmOffsetPct(freq, delayUs);
+// Highest level below steady-on at which the load still switches fully off:
+// minOffUs (settings, 180 µs) is the shortest off-time per cycle that works.
+export const pwmCapPct = (freq, minOffUs) => 100 - minOffUs * freq / 10000;
 
-// Display rounding (guide 4.3): the floor rounds UP and the top rounds DOWN to
-// one decimal, so every value the form offers is one the server accepts.
+// Display rounding: the minimum rounds UP and the maximum DOWN to one decimal,
+// so every value the form offers is one the server sends as is.
 export const floorDisplay = (freq, delayUs) => Math.ceil(pwmFloorPct(freq, delayUs) * 10 - 1e-9) / 10;
-export const topDisplay = (freq, delayUs) => Math.floor(pwmTopPct(freq, delayUs) * 10 + 1e-9) / 10;
+export const maxDisplay = (freq, minOffUs) => Math.floor(pwmCapPct(freq, minOffUs) * 10 + 1e-9) / 10;
+
+// Same clamp as the server (pwmLevel in the command builder): 0 and 100 as
+// asked, anything between into [min, max]. null when no range is usable.
+export function pwmLevel(target, freq, delayUs, minOffUs) {
+  if (target <= 0) return 0;
+  if (target >= 100) return 100;
+  const min = floorDisplay(freq, delayUs);
+  const max = maxDisplay(freq, minOffUs);
+  if (min > max) return null;
+  return Math.min(max, Math.max(min, target));
+}
 
 // Target % → the count the server will send (for comparing with what the node
 // reports). Below the floor → null (the server refuses those).

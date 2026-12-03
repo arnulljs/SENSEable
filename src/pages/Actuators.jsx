@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { macSuffixOf, fetchSettings, isCloudTier } from '../api';
 import {
-  PWM_PRESETS, PWM_DEFAULT_FREQ, floorDisplay, topDisplay, currentLevel, levelFromReport, fmtPct, parseFreq,
+  PWM_PRESETS, PWM_DEFAULT_FREQ, floorDisplay, maxDisplay, pwmLevel, currentLevel, levelFromReport, fmtPct, parseFreq,
 } from '../lib/actuation';
 import EditableName from '../components/EditableName';
 import ActuationHistory from '../components/ActuationHistory';
@@ -58,14 +58,14 @@ function seg(active, activeBg = 'var(--blue)', activeFg = '#fff') {
 // The staged form for an output, from what the output is doing now. PWM:
 // frequency (a tested preset, or Custom) and OUTPUT LEVEL in percent at the
 // load. A running PWM output keeps its reported frequency; otherwise 100 Hz
-// (guide 4.3). The level starts at what the output delivers, never below the
-// floor for that frequency.
-function draftFrom(a, delayUs) {
+// (guide 4.3). The level starts at what the output delivers, inside the usable
+// range for that frequency.
+function draftFrom(a, delayUs, minOffUs) {
   const running = a.mode === 'pwm' && a.state === 1 && a.freq != null;
   const freq = running ? a.freq : PWM_DEFAULT_FREQ;
   const now = currentLevel(a, delayUs);
   let level = running && now != null && now > 0 ? now : (a.levelPct > 0 ? a.levelPct : 50);
-  if (delayUs != null) level = Math.min(100, Math.max(floorDisplay(freq, delayUs), level));
+  if (delayUs != null && minOffUs != null) level = pwmLevel(level, freq, delayUs, minOffUs) ?? level;
   return {
     mode: a.mode,
     freqChoice: PWM_PRESETS.includes(freq) ? String(freq) : 'custom',
@@ -75,7 +75,7 @@ function draftFrom(a, delayUs) {
   };
 }
 
-function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, delayUs = null }) {
+function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, delayUs = null, minOffUs = null }) {
   const a = actuator;
   const isOn = a.state === 1;
 
@@ -95,17 +95,17 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
   // says to. That matches how the hardware is actually used — set the duty and
   // the duration, THEN start the pump — and it makes the packet the operator
   // reviews the packet that gets sent.
-  const [draft, setDraft] = useState(() => draftFrom(a, delayUs));
+  const [draft, setDraft] = useState(() => draftFrom(a, delayUs, minOffUs));
   const [note, setNote] = useState('');
 
   // Re-sync when the device reports something we didn't stage — an ack landing,
   // or another operator commanding the same output — or when the driver delay
   // arrives. Previous-prop pattern, so no effect and no cascading render.
-  const committedKey = [a.mode, a.state, a.duty, a.dur, a.freq, a.levelPct, delayUs].join('|');
+  const committedKey = [a.mode, a.state, a.duty, a.dur, a.freq, a.levelPct, delayUs, minOffUs].join('|');
   const [prevCommitted, setPrevCommitted] = useState(committedKey);
   if (prevCommitted !== committedKey) {
     setPrevCommitted(committedKey);
-    setDraft(draftFrom(a, delayUs));
+    setDraft(draftFrom(a, delayUs, minOffUs));
     setNote('');
   }
 
@@ -148,29 +148,37 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
 
   const isPwm = draft.mode === 'pwm';
   const freq = draft.freqChoice === 'custom' ? parseFreq(draft.customFreq) : Number(draft.freqChoice);
-  const ready = delayUs != null && freq != null;           // PWM can be computed and sent
-  const floor = ready ? floorDisplay(freq, delayUs) : null;
-  const top = ready ? topDisplay(freq, delayUs) : null;
+  const known = delayUs != null && minOffUs != null && freq != null;
+  const floor = known ? floorDisplay(freq, delayUs) : null;
+  const max = known ? maxDisplay(freq, minOffUs) : null;
+  const ready = known && floor <= max;                     // PWM can be computed and sent
   const nowLevel = currentLevel(a, delayUs);
   const delivered = delayUs != null && a.mode === 'pwm' ? levelFromReport(a.duty, a.freq ?? 1000, delayUs) : null;
   const targetHeld = a.levelPct != null && nowLevel === a.levelPct;     // node runs exactly what was set
 
-  // A new frequency can put the staged level below its floor: raise it to the
-  // floor and say so (guide 4.5). Frequency and level are always sent together.
+  // Levels outside the usable range are clamped to its limits, with a note
+  // (cap spec 2026-12-03); 0 (off) and 100 (steady on) are kept. The server
+  // applies the same clamp. Frequency and level are always sent together.
+  function clamped(level, f) {
+    const v = Math.round(Number(level) * 10) / 10 || 0;
+    const out = f != null && delayUs != null && minOffUs != null ? pwmLevel(v, f, delayUs, minOffUs) : null;
+    if (out == null) return { level: v, note: '' };
+    if (out > v) return { level: out, note: `Min at ${f} Hz is ${out.toFixed(1)}%.` };
+    if (out < v) return { level: out, note: `Max at ${f} Hz is ${out.toFixed(1)}%.` };
+    return { level: out, note: '' };
+  }
   function setFrequency(patch) {
     const next = { ...draft, ...patch };
     const f = next.freqChoice === 'custom' ? parseFreq(next.customFreq) : Number(next.freqChoice);
-    if (f != null && delayUs != null && next.level < floorDisplay(f, delayUs)) {
-      next.level = floorDisplay(f, delayUs);
-      setNote(`Output level raised to ${next.level.toFixed(1)}%, the minimum at ${f} Hz.`);
-    } else {
-      setNote('');
-    }
-    setDraft(next);
+    const c = clamped(next.level, f);
+    setNote(c.note);
+    setDraft({ ...next, level: c.level });
   }
-  const setLevel = (v) => setDraft((d) => ({
-    ...d, level: Math.min(100, Math.max(floor ?? 0, Math.round(Number(v) * 10) / 10 || 0)),
-  }));
+  function setLevel(v) {
+    const c = clamped(v, freq);
+    setNote(c.note);
+    setDraft((d) => ({ ...d, level: c.level }));
+  }
 
   // Is there anything staged that the device hasn't been told about?
   const dirty =
@@ -207,7 +215,7 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
     Promise.resolve(onCommand(device.id, a.id, {
       mode: draft.mode,
       state,
-      level: isPwm ? (stopping ? 0 : draft.level) : undefined,
+      level: isPwm ? (stopping ? 0 : clamped(draft.level, freq).level) : undefined,
       freq: isPwm ? (stopping ? stopFreq : freq) : undefined,
       dur: stopping ? 0 : Math.round(Math.max(0, Number(draft.durSec) || 0) * 1000),
     })).then((envelope) => { if (envelope) setLastPacket(envelope); });
@@ -258,10 +266,10 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
 
       {/* PWM: frequency first (it sets the reachable range), then the output
           level in percent at the load. Hidden in binary mode (guide 4.7). */}
-      {isPwm && delayUs == null && (
+      {isPwm && (delayUs == null || minOffUs == null) && (
         <div style={{ fontSize: 12, color: 'var(--text-3)', marginBottom: 10 }}>Loading output ranges…</div>
       )}
-      {isPwm && delayUs != null && (
+      {isPwm && delayUs != null && minOffUs != null && (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
             <label htmlFor={`freq-${device.id}-${a.id}`} style={{ fontSize: 12, color: 'var(--text-2)', width: 48 }}>Freq</label>
@@ -282,10 +290,12 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
               />
             )}
           </div>
-          <div style={{ fontSize: 11.5, color: freq == null ? 'var(--red-text, #B91C1C)' : 'var(--text-3)', margin: '0 0 10px 56px' }}>
+          <div style={{ fontSize: 11.5, color: freq == null || !ready ? 'var(--red-text, #B91C1C)' : 'var(--text-3)', margin: '0 0 10px 56px' }}>
             {freq == null
               ? 'Frequency must be a whole number between 10 and 1000 Hz'
-              : `output range ${floor.toFixed(1)}–100 %${a.freq != null && a.freq !== freq ? ` · node now at ${a.freq} Hz` : ''}`}
+              : !ready
+                ? `PWM is not usable at ${freq} Hz with the current driver settings`
+                : `min ${floor.toFixed(1)}% · max ${max.toFixed(1)}%${a.freq != null && a.freq !== freq ? ` · node now at ${a.freq} Hz` : ''}`}
           </div>
 
           {ready && (
@@ -294,7 +304,7 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
                 <label htmlFor={`lvl-${device.id}-${a.id}`}>Output level</label>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   <input
-                    className="input-field" type="number" min={floor} max={100} step={0.1} aria-label="Output level in percent"
+                    className="input-field" type="number" min={0} max={100} step={0.1} aria-label="Output level in percent"
                     value={draft.level}
                     onChange={e => setDraft(d => ({ ...d, level: e.target.value }))}
                     onBlur={e => setLevel(e.target.value)}
@@ -304,23 +314,19 @@ function ActuatorCard({ device, actuator, onCommand, canEdit = false, onRename, 
                 </span>
               </div>
               <input
-                id={`lvl-${device.id}-${a.id}`} type="range" min={floor} max={100} step={0.1}
-                value={Number(draft.level) || floor}
+                id={`lvl-${device.id}-${a.id}`} type="range" min={floor} max={max} step={0.1}
+                value={Math.min(max, Number(draft.level) || floor)}
                 onChange={e => setLevel(e.target.value)}
                 style={{ width: '100%', accentColor: 'var(--blue)', cursor: 'pointer' }}
               />
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-3)' }}>
-                <span>min {floor.toFixed(1)} %</span><span>max 100 %</span>
+                <span>min {floor.toFixed(1)} %</span><span>max {max.toFixed(1)} %</span>
               </div>
               {note && <div style={{ fontSize: 11.5, color: 'var(--amber-text, #92400E)', marginTop: 4 }}>{note}</div>}
-              {Number(draft.level) > top && Number(draft.level) < 100 && (
-                <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 4 }}>
-                  Above {top.toFixed(1)}% the output is close to fully on; accuracy is reduced.
-                </div>
-              )}
               <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 6, lineHeight: 1.45 }}>
                 Output level is the power delivered to the load. The platform adjusts the signal sent to the
-                node to compensate for the driver module&rsquo;s switching delay.
+                node to compensate for the driver module&rsquo;s switching delay. Type 0 for off or 100 for
+                steady on.
               </div>
             </div>
           )}
@@ -429,11 +435,18 @@ export default function Actuators({ devices: devicesProp, onCommandActuator, can
   // The driver delay for the PWM correction (settings table). Until it loads,
   // PWM controls show "Loading" and Start stays disabled for PWM.
   const [delayUs, setDelayUs] = useState(null);
+  const [minOffUs, setMinOffUs] = useState(null);
   const [settingsErr, setSettingsErr] = useState('');
   useEffect(() => {
     let alive = true;
     fetchSettings()
-      .then((s) => { if (alive) { setDelayUs(s?.driverDelayUs ?? null); setSettingsErr(s?.driverDelayUs == null ? 'The PWM driver delay is not set on the server.' : ''); } })
+      .then((s) => {
+        if (!alive) return;
+        setDelayUs(s?.driverDelayUs ?? null);
+        setMinOffUs(s?.minOffUs ?? null);
+        setSettingsErr(s?.driverDelayUs == null ? 'The PWM driver delay is not set on the server.'
+          : s?.minOffUs == null ? 'The PWM minimum off-time is not set on the server.' : '');
+      })
       .catch((e) => { if (alive) setSettingsErr(`Could not load PWM settings (${e.message}). PWM commands are unavailable until this loads.`); });
     return () => { alive = false; };
   }, []);
@@ -511,7 +524,7 @@ export default function Actuators({ devices: devicesProp, onCommandActuator, can
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 14 }}>
                   {device.actuators.map(act => (
-                    <ActuatorCard key={act.id} device={device} actuator={act} onCommand={command} canEdit={canEdit} onRename={onRenameActuator} delayUs={delayUs} />
+                    <ActuatorCard key={act.id} device={device} actuator={act} onCommand={command} canEdit={canEdit} onRename={onRenameActuator} delayUs={delayUs} minOffUs={minOffUs} />
                   ))}
                 </div>
               )}

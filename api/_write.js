@@ -29,7 +29,7 @@
 //    returns; published:false means "accepted, delivery pending".
 
 import { withTenantScope, callerMember } from './_db.js';
-import { buildCommand, parsePortNumber, cmdTopic } from './_commands.js';
+import { buildCommand, parsePortNumber, cmdTopic, pwmLevel } from './_commands.js';
 import { publishOnce } from './_mqtt.js';
 import { staleWindowMs, readSettings } from './_read.js';
 
@@ -434,18 +434,20 @@ export async function queueCommand(client, { deviceId, action, params = {}, issu
       WHERE d.node_id = $1`, [nodeIdOf(deviceId)]);
   if (!rows.length) throw bad(404, `unknown device '${deviceId}'`);
 
-  // A PWM actuate is built from the operator's level and the driver delay
-  // (PWM duty correction). The delay always comes from the settings table,
-  // never from the request.
+  // A PWM actuate is built from the operator's level, the driver delay and the
+  // minimum off-time (PWM duty correction and cap). Both always come from the
+  // settings table, never from the request.
   const pwm = action === 'actuate' && String(params.mode ?? '').toLowerCase() === 'pwm';
-  const built = pwm ? { ...params, driverDelayUs: (await readSettings(client)).driverDelayUs } : params;
+  const settings = pwm ? await readSettings(client) : null;
+  const built = pwm ? { ...params, ...settings } : params;
   let envelope;
   try {
     envelope = buildCommand(action, { tid: rows[0].mqtt_tid, nid: nodeIdOf(deviceId) }, built);
   } catch (e) {
     throw bad(400, e.message);
   }
-  const levelPct = pwm ? Number(params.level) : null;
+  // The level actually sent: the operator's, clamped to the usable range.
+  const levelPct = pwm ? pwmLevel(Number(params.level), envelope.freq, settings.driverDelayUs, settings.minOffUs) : null;
 
   await client.query(
     `INSERT INTO commands (tenant_id, device_id, cid, action, mode, port, payload, status,
