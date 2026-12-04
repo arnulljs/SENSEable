@@ -4,6 +4,16 @@ import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import AuthBrandPanel from '../components/AuthBrandPanel';
 
+// Demo accounts in Supabase Auth — surfaced here so the system can be
+// evaluated end-to-end (all three role/org combinations) without anyone having
+// to read the source to find working credentials. Kept on purpose: these are
+// public demo logins, not secrets.
+const DEMO_ACCOUNTS = [
+  { label: 'Designer \u00b7 AquaTech Hatchery Corp',      email: 'mariz@aquatech.ph', password: 'designer123' },
+  { label: 'Operator \u00b7 AquaTech Hatchery Corp',      email: 'jay@aquatech.ph',   password: 'operator123' },
+  { label: 'Designer \u00b7 Lapu-Lapu Bay Aquafarms',     email: 'dane@llba.ph',      password: 'designer123' },
+];
+
 export default function LoginPage({ onSwitchToSignup }) {
   const { login, authLoading, requestPasswordReset, localLogin, loginLocal } = useAuth();
   const [localOrg, setLocalOrg] = useState('');
@@ -14,6 +24,7 @@ export default function LoginPage({ onSwitchToSignup }) {
   const [password, setPassword] = useState('');
   const [showPw, setShowPw]     = useState(false);
   const [error, setError]       = useState(null);
+  const [showDemo, setShowDemo] = useState(false);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -69,6 +80,12 @@ export default function LoginPage({ onSwitchToSignup }) {
         </div>
       </div>
     );
+  }
+
+  function fillDemo(acc) {
+    setEmail(acc.email);
+    setPassword(acc.password);
+    setError(null);
   }
 
   return (
@@ -129,6 +146,20 @@ export default function LoginPage({ onSwitchToSignup }) {
           <button type="button" className="auth-link-btn" onClick={() => { setResetMode(true); setError(null); }}>
             Forgot password?
           </button>
+
+          <button type="button" className="auth-link-btn" onClick={() => setShowDemo(s => !s)}>
+            {showDemo ? 'Hide demo accounts' : 'Try a demo account'}
+          </button>
+          {showDemo && (
+            <div className="auth-demo-list">
+              {DEMO_ACCOUNTS.map(acc => (
+                <button key={acc.email} type="button" className="auth-demo-item" onClick={() => fillDemo(acc)}>
+                  <span>{acc.label}</span>
+                  <span className="auth-demo-email">{acc.email}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="auth-switch">
             Don&rsquo;t have an organization yet?{' '}

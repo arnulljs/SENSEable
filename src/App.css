@@ -689,6 +689,17 @@ input, select, textarea { font-family: inherit; }
   color: var(--blue); font-size: 12.5px; font-weight: 500;
 }
 .auth-link-btn:hover { text-decoration: underline; }
+.auth-demo-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.auth-demo-item {
+  display: flex; justify-content: space-between; align-items: center;
+  width: 100%; text-align: left;
+  background: var(--bg); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 8px 10px;
+  font-size: 12px; color: var(--text-2); font-weight: 500;
+  transition: background 0.12s;
+}
+.auth-demo-item:hover { background: var(--blue-muted); border-color: var(--blue-border); }
+.auth-demo-email { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); }
 .auth-switch {
   text-align: center; margin-top: 22px;
   font-size: 12.5px; color: var(--text-2);
