@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { fetchActuations } from '../api';
+import Pager from './Pager';
 import { fmtDuration, fmtStrength, toCsv } from '../lib/actuationFormat';
 
 // ─── Actuation history ───────────────────────────────────────────────────────
@@ -17,6 +18,7 @@ const RANGES = [
   ['all', 'All time', null],
 ];
 const REFRESH_MS = 10_000;
+const MAX_ROWS = 5000;          // how far back the server's history function reaches
 
 // result → badge class + plain-language explanation (tooltip)
 const RESULTS = {
@@ -56,6 +58,10 @@ export default function ActuationHistory({ devices = [], orgName = 'organization
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [size, setSize] = useState(25);
+  const [exporting, setExporting] = useState(false);
 
   const outputs = useMemo(() => {
     const d = devices.find((x) => x.id === deviceId);
@@ -63,16 +69,20 @@ export default function ActuationHistory({ devices = [], orgName = 'organization
     return [...new Set(list.map((a) => a.port))].sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)));
   }, [devices, deviceId]);
 
-  const load = useCallback(async () => {
+  const query = useCallback(() => {
     const ms = RANGES.find(([k]) => k === range)?.[2];
+    return {
+      deviceId: deviceId || undefined,
+      port: port || undefined,
+      since: ms ? new Date(Date.now() - ms).toISOString() : undefined,
+    };
+  }, [deviceId, port, range]);
+
+  const load = useCallback(async () => {
     try {
-      const data = await fetchActuations({
-        deviceId: deviceId || undefined,
-        port: port || undefined,
-        since: ms ? new Date(Date.now() - ms).toISOString() : undefined,
-        limit: 1000,
-      });
+      const data = await fetchActuations({ ...query(), limit: size, offset });
       setRows(data?.actuations ?? []);
+      setTotal(data?.total ?? data?.count ?? 0);
       setError('');
       setUpdatedAt(Date.now());
     } catch (e) {
@@ -80,7 +90,21 @@ export default function ActuationHistory({ devices = [], orgName = 'organization
     } finally {
       setLoading(false);
     }
-  }, [deviceId, port, range]);
+  }, [query, size, offset]);
+
+  // Exports cover every row the filters match, not just the page on screen.
+  async function exportAll(kind) {
+    setExporting(true);
+    try {
+      const all = (await fetchActuations({ ...query(), limit: MAX_ROWS }))?.actuations ?? [];
+      if (kind === 'csv') save(toCsv(all), 'text/csv', `${base}.csv`);
+      else save(JSON.stringify({ organization: orgName, exportedAt: new Date().toISOString(), count: all.length, actuations: all }, null, 2), 'application/json', `${base}.json`);
+    } catch (e) {
+      setError(e.message || 'Could not export the actuation history.');
+    } finally {
+      setExporting(false);
+    }
+  }
 
   // Load on filter change, then refresh while the tab is open so a running
   // output's on-time and result keep up without a manual reload.
@@ -101,28 +125,26 @@ export default function ActuationHistory({ devices = [], orgName = 'organization
         <span className="history-title">
           Actuation History
           <span style={{ fontSize: 11.5, fontWeight: 400, color: 'var(--text-3)' }}>
-            {loading ? 'Loading…' : `${rows.length} command${rows.length === 1 ? '' : 's'}`}
+            {loading ? 'Loading…' : `${total.toLocaleString()} command${total === 1 ? '' : 's'}`}
             {updatedAt ? ` · updated ${new Date(updatedAt).toLocaleTimeString()}` : ''}
           </span>
         </span>
         <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <select className="export-btn" aria-label="Node" value={deviceId}
-            onChange={(e) => { setDeviceId(e.target.value); setPort(''); }}>
+            onChange={(e) => { setDeviceId(e.target.value); setPort(''); setOffset(0); }}>
             <option value="">All nodes</option>
             {devices.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.nodeId})</option>)}
           </select>
-          <select className="export-btn" aria-label="Output" value={port} onChange={(e) => setPort(e.target.value)}>
+          <select className="export-btn" aria-label="Output" value={port} onChange={(e) => { setPort(e.target.value); setOffset(0); }}>
             <option value="">All outputs</option>
             {outputs.map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
-          <select className="export-btn" aria-label="Time range" value={range} onChange={(e) => setRange(e.target.value)}>
+          <select className="export-btn" aria-label="Time range" value={range} onChange={(e) => { setRange(e.target.value); setOffset(0); }}>
             {RANGES.map(([k, text]) => <option key={k} value={k}>{text}</option>)}
           </select>
           <button className="export-btn" onClick={load}>↻ Refresh</button>
-          <button className="export-btn" disabled={!rows.length}
-            onClick={() => save(toCsv(rows), 'text/csv', `${base}.csv`)}>↓ CSV</button>
-          <button className="export-btn" disabled={!rows.length}
-            onClick={() => save(JSON.stringify({ organization: orgName, exportedAt: new Date().toISOString(), count: rows.length, actuations: rows }, null, 2), 'application/json', `${base}.json`)}>↓ JSON</button>
+          <button className="export-btn" disabled={!total || exporting} onClick={() => exportAll('csv')}>↓ CSV</button>
+          <button className="export-btn" disabled={!total || exporting} onClick={() => exportAll('json')}>↓ JSON</button>
         </span>
       </div>
 
@@ -190,6 +212,8 @@ export default function ActuationHistory({ devices = [], orgName = 'organization
           </tbody>
         </table>
       </div>
+      <Pager total={total} offset={offset} size={size} reachable={MAX_ROWS} busy={loading}
+        onOffset={setOffset} onSize={(n) => { setSize(n); setOffset(0); }} />
       <p style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 8 }}>
         Hover a row for its delivery and ack times. “Ran” uses the node’s own clock when it is synced
         (accurate to milliseconds); ≈ marks times taken from ack arrival, which include network delay.

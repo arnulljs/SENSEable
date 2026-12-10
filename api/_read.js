@@ -476,32 +476,49 @@ export async function resolveTenantUuid(client, slug) {
 // ?device=slug:NODE-…&module=0x48&port=A0&since=<ISO>&until=<ISO> (until
 // defaults to now). Capped at READINGS_EXPORT_CAP rows; `truncated` says so.
 const EXPORT_CAP = Number(process.env.READINGS_EXPORT_CAP ?? 50_000);
-export async function readReadings(client, { tenantSlug = null, device, module, port, since, until } = {}) {
+export async function readReadings(client, { tenantSlug = null, device, module, port, since, until, limit, offset } = {}) {
+  // Two modes. With `limit`: ONE PAGE, newest first, plus the total, for the
+  // sensor page's paged history table (since optional). Without: the export,
+  // oldest first, capped at EXPORT_CAP.
+  const paged = limit != null && limit !== '';
   const nodeId = String(device ?? '').split(':').slice(1).join(':');
-  const from = new Date(since), to = until ? new Date(until) : new Date();
+  const from = since ? new Date(since) : paged ? new Date(0) : new Date(NaN);
+  const to = until ? new Date(until) : new Date();
   if (!nodeId || !module || !port || Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
     const e = new Error('device, module, port and since (ISO time) are required'); e.status = 400; throw e;
   }
-  const params = [nodeId, module, port, from.toISOString(), to.toISOString(), EXPORT_CAP + 1];
+  const lim = paged ? Number(limit) : EXPORT_CAP + 1;
+  const off = paged ? Number(offset ?? 0) : 0;
+  if (paged && (!Number.isInteger(lim) || lim < 1 || lim > 500 || !Number.isInteger(off) || off < 0)) {
+    const e = new Error('limit must be 1..500 and offset a whole number >= 0'); e.status = 400; throw e;
+  }
+  const params = [nodeId, module, port, from.toISOString(), to.toISOString()];
   let scope = '';
   if (tenantSlug) { params.push(tenantSlug); scope = `AND t.slug = $${params.length}`; }
-  const { rows } = await client.query(`
-    SELECT r.ts, r.value, r.raw_adc, r.status, r.code, r.n, r.win_ms,
-           r.value_min, r.value_max, r.raw_min, r.raw_max, r.origin, r.received_at
+  const where = `
       FROM readings r
       JOIN ports p   ON p.port_id = r.port_id
       JOIN modules m ON m.module_id = p.module_id
       JOIN devices d ON d.device_id = m.device_id
       JOIN tenants t ON t.tenant_id = d.tenant_id
      WHERE d.node_id = $1 AND m.i2c_address = $2 AND p.port_code = $3
-       AND r.ts >= $4 AND r.ts <= $5 ${scope}
-     ORDER BY r.ts ASC
-     LIMIT $6`, params);
-  const truncated = rows.length > EXPORT_CAP;
+       AND r.ts >= $4 AND r.ts <= $5 ${scope}`;
+  const { rows } = await client.query(`
+    SELECT r.ts, r.value, r.raw_adc, r.status, r.code, r.n, r.win_ms,
+           r.value_min, r.value_max, r.raw_min, r.raw_max, r.origin, r.received_at
+    ${where}
+     ORDER BY r.ts ${paged ? 'DESC' : 'ASC'}
+     LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, lim, off]);
+  const total = paged
+    ? Number((await client.query(`SELECT count(*) AS n ${where}`, params)).rows[0].n)
+    : null;
+  const truncated = !paged && rows.length > EXPORT_CAP;
+  const shown = paged ? rows : rows.slice(0, EXPORT_CAP);
   return {
     device, module, port, from: from.toISOString(), to: to.toISOString(),
-    count: Math.min(rows.length, EXPORT_CAP), truncated,
-    readings: rows.slice(0, EXPORT_CAP).map((r) => ({
+    ...(paged ? { total, offset: off, limit: lim } : {}),
+    count: shown.length, truncated,
+    readings: shown.map((r) => ({
       timestamp: new Date(r.ts).toISOString(),
       value: r.value == null ? null : Number(r.value), raw: r.raw_adc == null ? null : Number(r.raw_adc),
       status: r.status, code: r.code, n: r.n, winMs: r.win_ms,
@@ -524,7 +541,7 @@ function badReq(msg) { const e = new Error(msg); e.status = 400; return e; }
 const iso = (t) => (t ? new Date(t).toISOString() : null);
 const num = (v) => (v == null ? null : Number(v));
 
-export async function readActuations(client, { device, port, since, until, limit } = {}) {
+export async function readActuations(client, { device, port, since, until, limit, offset } = {}) {
   const from = since ? new Date(since) : null;
   const to = until ? new Date(until) : null;
   if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime()))) {
@@ -541,6 +558,10 @@ export async function readActuations(client, { device, port, since, until, limit
     if (!Number.isInteger(lim) || lim < 1) throw badReq('limit must be a positive integer');
     lim = Math.min(lim, ACTUATION_LIMIT);
   }
+  // Paging: `offset` skips the newest rows. The history function itself stops
+  // at ACTUATION_LIMIT rows, so pages reach back that far and no further.
+  const off = offset == null || offset === '' ? 0 : Number(offset);
+  if (!Number.isInteger(off) || off < 0) throw badReq('offset must be a whole number >= 0');
 
   // A device that is not this org's (or does not exist) must give NO rows,
   // never "all devices": the function treats a NULL device as "every node".
@@ -548,7 +569,7 @@ export async function readActuations(client, { device, port, since, until, limit
   if (device) {
     const nodeId = String(device).includes(':') ? String(device).split(':').slice(1).join(':') : String(device);
     const { rows } = await client.query('SELECT device_id FROM devices WHERE node_id = $1', [nodeId]);
-    if (!rows.length) return { count: 0, actuations: [] };
+    if (!rows.length) return { count: 0, total: 0, offset: off, actuations: [] };
     deviceId = rows[0].device_id;
   }
 
@@ -558,11 +579,22 @@ export async function readActuations(client, { device, port, since, until, limit
     `SELECT h.*, c.level_pct, (c.payload->>'freq')::smallint AS freq
        FROM actuation_history($1, $2, $3, $4, $5) h
        JOIN commands c ON c.command_id = h.command_id
-      ORDER BY h.sent_at DESC, h.cid DESC`,
-    [deviceId, portNo, from ? from.toISOString() : null, to ? to.toISOString() : null, lim]);
+      ORDER BY h.sent_at DESC, h.cid DESC
+      OFFSET $6`,
+    [deviceId, portNo, from ? from.toISOString() : null, to ? to.toISOString() : null,
+     Math.min(off + lim, ACTUATION_LIMIT), off]);
+  // One history row per actuate command (actuation_history's base set), so the
+  // total is a plain count over the same filters.
+  const { rows: [{ n: total }] } = await client.query(
+    `SELECT count(*)::int AS n FROM commands
+      WHERE action = 'actuate'
+        AND ($1::uuid IS NULL OR device_id = $1) AND ($2::int IS NULL OR port = $2)
+        AND created_at >= coalesce($3::timestamptz, '-infinity')
+        AND created_at <= coalesce($4::timestamptz, 'infinity')`,
+    [deviceId, portNo, from ? from.toISOString() : null, to ? to.toISOString() : null]);
 
   return {
-    count: rows.length,
+    count: rows.length, total, offset: off,
     actuations: rows.map((r) => ({
       id: r.command_id,
       cid: r.cid,

@@ -2,11 +2,12 @@
 import { useEffect, useState } from 'react';
 import GaugeCard from '../components/GaugeCard';
 import { statusLabel, windowLine, fmt } from '../lib/windowStats';
-import { fetchReadings, fetchSensorProfiles, createSensorProfile, deleteSensorProfile } from '../api';
+import { fetchReadings, fetchReadingsPage, fetchSensorProfiles, createSensorProfile, deleteSensorProfile } from '../api';
+import Pager from '../components/Pager';
 
 // "Export data" ranges. `null` = the rows on screen (no server call).
 const EXPORT_RANGES = [
-  ['shown', 'Rows shown', null],
+  ['shown', 'This page', null],
   ['30m', 'Last 30 minutes', 30 * 60e3],
   ['1h', 'Last hour', 3600e3],
   ['6h', 'Last 6 hours', 6 * 3600e3],
@@ -287,10 +288,24 @@ export default function SensorDetail({ device, module, port, onBack, onUpdatePor
   const { value, unit, rangeMin, rangeMax, safeMin, safeMax, status } = port;
   const label = port.label || `Channel ${port.id}`;
   const history = port.history ?? [];
-  // Readings the edge recorded from the LOCAL broker while the cloud link was
-  // down. On the cloud dashboard they arrived later through the sync worker, so
-  // they are the visible proof that the backup reached the cloud.
-  const recovered = history.filter((h) => h.source === 'local').length;
+
+  // Data History table: one page of the port's STORED readings from the
+  // server, newest first (port.history above is only the recent tail for the
+  // chart). Re-fetched whenever a new reading arrives, so page 1 stays live.
+  const [page, setPage] = useState({ rows: [], total: 0 });
+  const [offset, setOffset] = useState(0);
+  const [size, setSize] = useState(25);
+  const [pageBusy, setPageBusy] = useState(true);
+  const [pageError, setPageError] = useState(null);
+  const newest = history[history.length - 1]?.timestamp;
+  useEffect(() => {
+    let alive = true;
+    fetchReadingsPage({ deviceId: device.id, moduleId: module.id, portId: port.id, limit: size, offset })
+      .then((d) => { if (alive) { setPage({ rows: d?.readings ?? [], total: d?.total ?? 0 }); setPageError(null); } })
+      .catch((e) => { if (alive) setPageError(e.message || 'Could not load the readings.'); })
+      .finally(() => { if (alive) setPageBusy(false); });
+    return () => { alive = false; };
+  }, [device.id, module.id, port.id, size, offset, newest]);
 
   const [showEditModal, setShowEditModal] = useState(false);
   const [exportRange, setExportRange] = useState('24h');
@@ -335,7 +350,7 @@ export default function SensorDetail({ device, module, port, onBack, onUpdatePor
   // every stored reading of this port in that window.
   async function handleExport() {
     const [key, , ms] = EXPORT_RANGES.find(([k]) => k === exportRange);
-    if (ms == null) { download(history, 'history'); return; }
+    if (ms == null) { download(page.rows, 'history'); return; }
     setExporting(true); setExportError(null);
     try {
       const since = new Date(Date.now() - ms).toISOString();
@@ -430,11 +445,9 @@ export default function SensorDetail({ device, module, port, onBack, onUpdatePor
         <div className="history-header">
           <span className="history-title">
             Data History
-            {recovered > 0 && (
-              <span className="backup-summary">
-                {recovered} of {history.length} recovered from edge backup
-              </span>
-            )}
+            <span style={{ fontSize: 11.5, fontWeight: 400, color: 'var(--text-3)' }}>
+              {pageBusy ? 'Loading…' : `${page.total.toLocaleString()} stored reading${page.total === 1 ? '' : 's'}`}
+            </span>
           </span>
           <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <select className="export-btn" value={exportRange} disabled={exporting}
@@ -447,6 +460,7 @@ export default function SensorDetail({ device, module, port, onBack, onUpdatePor
           </span>
         </div>
         {exportError && <div className="auth-error" style={{ margin: '0 0 10px' }}>{exportError}</div>}
+        {pageError && <div className="auth-error" style={{ margin: '0 0 10px' }}>{pageError}</div>}
         <table className="data-table">
           <thead>
             <tr>
@@ -459,9 +473,12 @@ export default function SensorDetail({ device, module, port, onBack, onUpdatePor
             </tr>
           </thead>
           <tbody>
-            {[...history].reverse().map((row, i) => (
-              <tr key={i}>
-                <td className="mono">{row.timestamp}</td>
+            {!pageBusy && page.rows.length === 0 && (
+              <tr><td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-3)' }}>No stored readings yet.</td></tr>
+            )}
+            {page.rows.map((row) => (
+              <tr key={row.timestamp}>
+                <td className="mono">{new Date(row.timestamp).toLocaleString()}</td>
                 <td className="mono">{row.value ?? '—'} {row.value != null && unit}</td>
                 <td className="mono">{row.min != null && row.max != null ? `${fmt(row.min)} – ${fmt(row.max)}` : '—'}</td>
                 <td className="mono" style={{ color: windowLine(row)?.low ? '#B45309' : undefined }}>
@@ -470,13 +487,16 @@ export default function SensorDetail({ device, module, port, onBack, onUpdatePor
                 <td><span className={`status-badge ${row.status}`}>{statusLabel(row.status, row.code)}</span></td>
                 <td>
                   {row.source === 'local'
-                    ? <span className="source-badge backup" title="Recorded by the on-site server while the cloud link was down, then synced to the cloud">↺ Edge backup</span>
-                    : <span className="source-badge live" title="Received live through the cloud broker">Live</span>}
+                    ? <span className="source-badge backup" title="Received through the on-site broker by the laptop server, then synced to the cloud">On-site broker</span>
+                    : <span className="source-badge live" title="Received through the cloud broker">Cloud broker</span>}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
+        <Pager total={page.total} offset={offset} size={size} busy={pageBusy}
+          onOffset={(o) => { setPageBusy(true); setOffset(o); }}
+          onSize={(n) => { setPageBusy(true); setSize(n); setOffset(0); }} />
       </div>
     </div>
   );

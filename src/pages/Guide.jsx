@@ -127,7 +127,7 @@ const PAGES = [
     can: [
       'Edit Sensor: set the name, unit, overall range and safe range, or load and save reusable sensor profiles.',
       'Export the readings as a file: the rows on screen or the last 30 minutes, hour, 6 hours, day, week or month.',
-      'Rows marked “Edge backup” were recorded by the on-site server while the internet was down.',
+      'Rows marked “On-site broker” arrived through the on-site broker and the laptop server, then were synced to the cloud; “Cloud broker” rows came straight through the cloud.',
     ],
   },
   {
@@ -222,7 +222,7 @@ const FAQ = [
     ['What is a sensor profile?',
       'A saved set of name, unit, range and safe range for a type of sensor, for example “Dissolved Oxygen (mg/L)”. Load it in Edit Sensor instead of typing the same six values for every channel. Profiles are shared across your organization.'],
     ['Will I lose data if the internet goes down?',
-      'No. A Wi-Fi node switches to the on-site server, and if nothing is reachable it stores readings on the node and sends them later with their original times. Recovered rows are marked “Edge backup”.'],
+      'No. A Wi-Fi node switches to the on-site server, and if nothing is reachable it stores readings on the node and sends them later with their original times. Rows that came through the on-site server are marked “On-site broker”.'],
     ['Can I remove a node, board or channel?',
       'Yes, once it is offline. Something still reporting cannot be removed, because it would reappear with its next message. Removing it deletes its configuration, so do it only for hardware you have taken away.'],
   ]],

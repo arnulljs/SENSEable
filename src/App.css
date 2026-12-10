@@ -990,3 +990,9 @@ input, select, textarea { font-family: inherit; }
   .guide-legend li { grid-template-columns: 14px 1fr; }
   .guide-legend li span:last-child { grid-column: 2; }
 }
+
+/* Pager (paged history tables) */
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin: 10px 0 4px; font-size: 12px; color: var(--text-2); }
+.pager-info { margin-right: auto; color: var(--text-3); }
+.pager-size, .pager-page { display: inline-flex; align-items: center; gap: 6px; }
+.pager-page input { width: 64px; padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; text-align: center; }

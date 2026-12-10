@@ -346,16 +346,21 @@ export const setTlmInterval = (deviceId, ms) => sendCommand(deviceId, 'set_inter
 // One port's stored readings since an ISO time (oldest first), for export.
 // Actuation history: one row per actuate command (who, when, strength, result,
 // on-time). Every filter is optional; newest first.
-export const fetchActuations = ({ deviceId, port, since, until, limit } = {}) => {
+export const fetchActuations = ({ deviceId, port, since, until, limit, offset } = {}) => {
   const q = new URLSearchParams();
   if (deviceId) q.set('device', deviceId);
   if (port) q.set('port', port);
   if (since) q.set('since', since);
   if (until) q.set('until', until);
   if (limit) q.set('limit', String(limit));
+  if (offset) q.set('offset', String(offset));
   const qs = q.toString();
   return get(`/actuations${qs ? `?${qs}` : ''}`);
 };
 
 export const fetchReadings = ({ deviceId, moduleId, portId, since }) =>
   get(`/readings?${new URLSearchParams({ device: deviceId, module: moduleId, port: portId, since })}`);
+
+// One page of a port's stored readings, newest first, with the total.
+export const fetchReadingsPage = ({ deviceId, moduleId, portId, limit, offset }) =>
+  get(`/readings?${new URLSearchParams({ device: deviceId, module: moduleId, port: portId, limit, offset })}`);
